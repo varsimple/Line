@@ -1,0 +1,38 @@
+# macOS and Xcode user state
+.DS_Store
+DerivedData/
+build/
+xcuserdata/
+*.xcuserstate
+.swiftpm/
+
+# Local credentials, signing files and configuration
+.env
+.env.*
+!.env.example
+*.p12
+*.p8
+*.pem
+*.key
+*.mobileprovision
+*.cer
+config.json
+schedule.json
+status.json
+*.local.json
+
+# Runtime library, diagnostics, logs and downloaded media
+library.json
+vk-checks.json
+*-shape.json
+*.log
+*.mp3
+*.m4a
+*.aac
+*.flac
+*.movpkg/
+*.wav
+!TestAudio/*.wav
+
+connection.json
+device-probe-*.json

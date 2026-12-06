@@ -1,0 +1,68 @@
+# Implemented features
+
+This document describes the current implementation, not a future roadmap.
+
+## Music and playlists
+
+The Music tab opens local Favorites. All imported or explicitly saved tracks remain available under All Tracks. Favorites is a system playlist derived from favorite flags and a separately persisted ordering list.
+
+A short tap on a track's three-dot button opens the native menu. Holding and moving the handle in Favorites invokes row reordering. Move Up and Move Down actions provide an alternative. Unliking a track removes it from Favorites but keeps its downloaded file. Deleting a track from Line removes its local copy and playlist references.
+
+Users can create, rename and delete local playlists. Favorites cannot be renamed or deleted. Imported files are copied into the app container, so removing Line's copy does not remove the original file in Files.
+
+## Overview and search
+
+Overview combines personal cards and discovery sections returned by VK. It does not render full track lists for every card or register those preview tracks with the player store. A card opens a dedicated collection page. Additional overview sections are requested with the More Sections button.
+
+The magnifying glass opens a separate search page from the main tabs, collection pages, queue and player. The search source can be switched between VK and On Device. VK queries are submitted explicitly; local search filters imported/saved tracks. VK results have track, artist and album categories. Editing a query or leaving the page invalidates stale requests.
+
+Search results and collection pages load additional pages as their pagination footer becomes visible. IDs are deduplicated and repeated continuation tokens are stopped.
+
+## VK discovery
+
+- Personal VK Mix requests subsequent tracks to maintain a playback queue.
+- Similar starts VK's track mix using the chosen track's VK ID.
+- For a local file without a VK ID, matching requires an unambiguous title/artist match with a close duration.
+- Charts come from the VK chart section rather than a substitute recommendation list.
+- Artist tracks and releases have separate views. Artist tracks combine the catalog with performer-only search, including entries outside the short catalog showcase.
+- Album details are resolved by owner and playlist ID. A placeholder such as `unnamed` can be replaced by the actual album metadata.
+
+No methods that write likes, tracks or playlists to VK are allowed by the client.
+
+## Downloads and metadata
+
+Liking a remote track persists the favorite immediately and queues a local download. The separate Download action saves without requiring a like. At most two transfers run at once. Errors can be retried from the track menu. Unfinished favorite downloads are retried on app startup.
+
+Direct audio uses URLSession. HLS uses AVAssetDownloadURLSession and keeps the system-managed local asset path. The app does not implement a DRM-key acquisition flow.
+
+Artwork is saved as a local JPEG. Track, album and artist metadata is stored in `library.json`; original audio tags are not rewritten. Album and artist pages can fall back to saved local entries when the network request fails.
+
+## Playback
+
+AVPlayer provides playback. The app includes a mini-player above tab navigation, a full player, a queue, previous/next, shuffle and repeat. Tapping or dragging the seek bar selects a playback position. Background audio and lock-screen commands are configured. Interruptions and headphone removal pause playback.
+
+## Mac companion
+
+Line Updater runs as a per-user LaunchAgent and exposes an L menu-bar item. It shows enabled state, progress, next update, last success and signing-profile expiration. Automatic updates normally run every three days; a nearer profile expiration can schedule an earlier attempt. Failed attempts retry after 15 minutes while automatic updates are enabled. Manual updates and an active Wi-Fi availability check are available from the menu and status window. Manual actions show progress and their result. A cached disconnected device entry does not prevent an active connection attempt.
+
+The companion checks that the configured iPhone is connected over the local network, invokes Xcode to build/sign, then installs with devicectl. It does not launch playback or fetch remote Git changes. It builds the source checkout configured on the Mac.
+
+## Verification and remaining work
+
+| Area | Evidence / status |
+| --- | --- |
+| iPhone build and install | Verified on an iPhone 15 Pro Max over Wi-Fi |
+| VK login, catalog, search, mix, chart | Verified with a live session |
+| Separate search and card navigation | Verified on the device, including local and VK results |
+| Artist pagination | A live NIKITA check returned multiple pages; results vary over time |
+| Album metadata | The placeholder album for a test result resolved to a named, multi-track release |
+| Favorite ordering | Persistence checks pass; native Move Down was exercised on-device |
+| Long-press drag | Implemented; needs further touch/long-list testing |
+| Direct download | Verified with artwork and metadata surviving restart |
+| HLS and background recovery | Implemented; broader device testing remains |
+| Calls and audio-route interruptions | Handlers implemented; broader scenario testing remains |
+| Mac updater | A real build/sign/install over Wi-Fi succeeded |
+| Three-day schedule | Schedule calculations and persisted state are checked; a full multi-day run remains to be observed |
+| Free profile expiration | Expiration is displayed; automatic behavior at expiration needs a real lifecycle test |
+
+Other known gaps: queue/position restoration, audio export with embedded metadata, broader catalog-format coverage, and interface localization beyond Russian.
