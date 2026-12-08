@@ -44,8 +44,8 @@ extension VKClient {
         case .genre(let query, let offset): return try await genrePage(query, offset: offset)
         }
     }
-    func waveTracks(seed: String? = nil, append: Bool = false) async throws -> [Track] {
-        var params = ["mix_id": seed == nil ? "common" : "track_mix", "count": "30", "append": append ? "1" : "0"]
+    func waveTracks(seed: String? = nil, append: Int = 0, libraryOnly: Bool = false) async throws -> [Track] {
+        var params = ["mix_id": seed == nil ? (libraryOnly ? "my_music" : "common") : "track_mix", "count": "30", "append": String(append)]
         if let seed { params["entity_id"] = seed }
         return VKCatalogParser.tracks(try await request("audio.getStreamMixAudios", params))
     }
@@ -85,24 +85,24 @@ extension VKClient {
         let response = try await request("audio.searchPlaylists", ["q": query, "count": "30", "offset": String(offset), "extended": "1", "filters": "all"])
         return try collectionSearchPage(response, query: query, offset: offset, albums: false)
     }
-    // Modern subgenres such as phonk have no reliable numeric VK genre ID.
-    // Search curated/user collections by genre, alongside matching recordings.
-    func genrePage(_ genre: String, offset: Int = 0, collectionLimit: Int = 2) async throws -> VKPage {
-        do {
-            var page = try await searchPlaylists(genre, offset: offset)
-            if case .playlists(_, let next) = page.continuation { page.continuation = .genre(genre, next) }
-            // Collections carry genre context even when a song's own title does not.
-            for playlist in page.albums.prefix(collectionLimit) {
-                do {
-                    let collection = try await albumPage(playlist)
-                    var ids = Set(page.tracks.map(\.playbackKey))
-                    page.tracks += collection.tracks.prefix(30).filter { ids.insert($0.playbackKey).inserted }
-                } catch { try Task.checkCancellation() }
+    // VK has no available genre-wide popularity endpoint for this authorization.
+    // Choose a matching collection by real collection-level signals, retain its
+    // order and paginate that same collection; never substitute keyword audio search.
+    func genrePage(_ genre: String, offset: Int = 0) async throws -> VKPage {
+        let key = userID + ":" + genre.lowercased()
+        let album: VKAlbum
+        if let saved = genreSources[key] { album = saved }
+        else {
+            let results = try await searchPlaylists(genre)
+            guard let source = GenreCollectionPolicy.select(results.albums, genre: genre) else {
+                throw VKFailure.unavailable("ВК не вернул подходящую подборку для жанра «\(genre)». Рейтинг популярных треков этого жанра недоступен.")
             }
-            if !page.albums.isEmpty { return page }
-        } catch { try Task.checkCancellation() }
-        var page = try await searchTracks(genre, offset: offset)
-        if case .search(_, let next) = page.continuation { page.continuation = .genre(genre, next) }
+            if genreSources.count >= 100 { genreSources.removeAll() }
+            genreSources[key] = source; album = source
+        }
+        var page = try await albumPage(album, offset: offset)
+        if case .album(_, let next) = page.continuation { page.continuation = .genre(genre, next) }
+        page.albums = []; page.sourceDescription = album.title
         return page
     }
     func genrePages(_ input: [String], position: Int = 0) async throws -> VKPage {
@@ -113,9 +113,9 @@ extension VKClient {
         var successful = false, failure: Error?
         // At most three genres per page; a large selection never starts dozens of requests.
         for slot in position..<(position + count) {
-            let genre = genres[slot % genres.count], offset = slot / genres.count * 30
+            let genre = genres[slot % genres.count], offset = slot / genres.count * 100
             do {
-                let result = try await genrePage(genre, offset: offset, collectionLimit: 1)
+                let result = try await genrePage(genre, offset: offset)
                 page.append(result); successful = true
                 more = more || result.continuation != nil
             } catch { try Task.checkCancellation(); failure = error }

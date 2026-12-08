@@ -12,6 +12,7 @@
 		1CE6D0C9AC6967D76BBDADF2 /* VKMusicAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C7CC14A382CDFE888397111 /* VKMusicAPI.swift */; };
 		207AE742B7FC1D6B777F47B3 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EED6D7AFE8157ADBD977C80B /* SearchView.swift */; };
 		23E947EFB0798089B63B6A9F /* VKIntegrationChecks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1296C98D74E8DB047CC448D /* VKIntegrationChecks.swift */; };
+		3010376FD0CD31E55582BE68 /* VKLibraryAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CE57D550CEA300B575F8FE5 /* VKLibraryAPI.swift */; };
 		447256FBC6B838F2E60DBF0D /* MusicStore+VK.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70523A012CEC71D436937A2A /* MusicStore+VK.swift */; };
 		4BFAB4C730D3249826852E87 /* LineApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E93813330ADA74BB12B8BEF /* LineApp.swift */; };
 		4C66A583E232FE4BBC9807A8 /* VKCatalogParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B5FE7266FF0BCA8061299A6 /* VKCatalogParser.swift */; };
@@ -20,7 +21,9 @@
 		721C6FCDE0230E1906AA709A /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = EABDA41198D6524E03E94650 /* Models.swift */; };
 		95972C35B993B9F0D5A8D37A /* LyricsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9550BDE0872AF20DE6C04C8 /* LyricsView.swift */; };
 		97DA710A7FBFA49DEADDF673 /* HLSDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3773BD2E0DC8F54F75E3B2A4 /* HLSDownloads.swift */; };
+		A1729295A9804569C0789227 /* VKLibrarySync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3242F97CC3B2B0EA4BAE63FD /* VKLibrarySync.swift */; };
 		AB99796DC8D249817BAFC7E6 /* PlaybackSeekBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13CC58ADDBEBA0CD9B0A0CD9 /* PlaybackSeekBar.swift */; };
+		B50A10EB8C6B240CA136C25D /* LibraryManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC8A0FE3652143C13A4B4417 /* LibraryManagementView.swift */; };
 		B5D90DCA0CF7327BE2644DBB /* GenrePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15795ABDC4A7012D63B9C285 /* GenrePicker.swift */; };
 		C43819FA4BE717B5D1DAC4EA /* PlaybackFailurePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6345CD471C1BA443955842C2 /* PlaybackFailurePolicy.swift */; };
 		C71B3DCFF66DD0DBC87DCDFA /* VKClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62B91D59AA7180BC6D963278 /* VKClient.swift */; };
@@ -33,6 +36,7 @@
 		0FD14CA18AB02D0C2886C9B1 /* ListeningProfileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListeningProfileView.swift; sourceTree = "<group>"; };
 		13CC58ADDBEBA0CD9B0A0CD9 /* PlaybackSeekBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackSeekBar.swift; sourceTree = "<group>"; };
 		15795ABDC4A7012D63B9C285 /* GenrePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GenrePicker.swift; sourceTree = "<group>"; };
+		3242F97CC3B2B0EA4BAE63FD /* VKLibrarySync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VKLibrarySync.swift; sourceTree = "<group>"; };
 		3773BD2E0DC8F54F75E3B2A4 /* HLSDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HLSDownloads.swift; sourceTree = "<group>"; };
 		4B5FE7266FF0BCA8061299A6 /* VKCatalogParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VKCatalogParser.swift; sourceTree = "<group>"; };
 		53417B80A665DC4EE755A981 /* MusicFeatures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicFeatures.swift; sourceTree = "<group>"; };
@@ -42,6 +46,7 @@
 		6345CD471C1BA443955842C2 /* PlaybackFailurePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackFailurePolicy.swift; sourceTree = "<group>"; };
 		6B488E14E42AA0756BB258C2 /* VKViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VKViews.swift; sourceTree = "<group>"; };
 		70523A012CEC71D436937A2A /* MusicStore+VK.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MusicStore+VK.swift"; sourceTree = "<group>"; };
+		7CE57D550CEA300B575F8FE5 /* VKLibraryAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VKLibraryAPI.swift; sourceTree = "<group>"; };
 		841E96419D685CF4BEACAE57 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		9E93813330ADA74BB12B8BEF /* LineApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LineApp.swift; sourceTree = "<group>"; };
 		A1296C98D74E8DB047CC448D /* VKIntegrationChecks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VKIntegrationChecks.swift; sourceTree = "<group>"; };
@@ -52,6 +57,7 @@
 		EED6D7AFE8157ADBD977C80B /* SearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchView.swift; sourceTree = "<group>"; };
 		EFE60DC65E002B37767BB194 /* VKOverview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VKOverview.swift; sourceTree = "<group>"; };
 		F9550BDE0872AF20DE6C04C8 /* LyricsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsView.swift; sourceTree = "<group>"; };
+		FC8A0FE3652143C13A4B4417 /* LibraryManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryManagementView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -63,6 +69,7 @@
 				15795ABDC4A7012D63B9C285 /* GenrePicker.swift */,
 				3773BD2E0DC8F54F75E3B2A4 /* HLSDownloads.swift */,
 				B9C17027FA071665F45DDC04 /* Info.plist */,
+				FC8A0FE3652143C13A4B4417 /* LibraryManagementView.swift */,
 				9E93813330ADA74BB12B8BEF /* LineApp.swift */,
 				0FD14CA18AB02D0C2886C9B1 /* ListeningProfileView.swift */,
 				F9550BDE0872AF20DE6C04C8 /* LyricsView.swift */,
@@ -76,6 +83,8 @@
 				4B5FE7266FF0BCA8061299A6 /* VKCatalogParser.swift */,
 				62B91D59AA7180BC6D963278 /* VKClient.swift */,
 				A1296C98D74E8DB047CC448D /* VKIntegrationChecks.swift */,
+				7CE57D550CEA300B575F8FE5 /* VKLibraryAPI.swift */,
+				3242F97CC3B2B0EA4BAE63FD /* VKLibrarySync.swift */,
 				5C7CC14A382CDFE888397111 /* VKMusicAPI.swift */,
 				EFE60DC65E002B37767BB194 /* VKOverview.swift */,
 				6B488E14E42AA0756BB258C2 /* VKViews.swift */,
@@ -169,6 +178,7 @@
 				E3713D9D732DE85F474B56F2 /* ChartView.swift in Sources */,
 				B5D90DCA0CF7327BE2644DBB /* GenrePicker.swift in Sources */,
 				97DA710A7FBFA49DEADDF673 /* HLSDownloads.swift in Sources */,
+				B50A10EB8C6B240CA136C25D /* LibraryManagementView.swift in Sources */,
 				4BFAB4C730D3249826852E87 /* LineApp.swift in Sources */,
 				6B706907818C6BD84C6AF891 /* ListeningProfileView.swift in Sources */,
 				95972C35B993B9F0D5A8D37A /* LyricsView.swift in Sources */,
@@ -182,6 +192,8 @@
 				4C66A583E232FE4BBC9807A8 /* VKCatalogParser.swift in Sources */,
 				C71B3DCFF66DD0DBC87DCDFA /* VKClient.swift in Sources */,
 				23E947EFB0798089B63B6A9F /* VKIntegrationChecks.swift in Sources */,
+				3010376FD0CD31E55582BE68 /* VKLibraryAPI.swift in Sources */,
+				A1729295A9804569C0789227 /* VKLibrarySync.swift in Sources */,
 				1CE6D0C9AC6967D76BBDADF2 /* VKMusicAPI.swift in Sources */,
 				D49D22E96F672E99404317FB /* VKOverview.swift in Sources */,
 				FE4FA86169912725ED2479F2 /* VKViews.swift in Sources */,
@@ -196,7 +208,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Line/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Line;
@@ -207,7 +219,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.0.2;
+				MARKETING_VERSION = 0.0.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.varsimple.Line;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -220,7 +232,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Line/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Line;
@@ -231,7 +243,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.0.2;
+				MARKETING_VERSION = 0.0.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.varsimple.Line;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;

@@ -120,6 +120,7 @@ struct DiscoverView: View {
                                 HStack { Image(systemName: "waveform"); Text("Моя волна"); Spacer(); if store.startingWave { ProgressView().tint(.black) } else { Image(systemName: "play.fill") } }
                                     .font(.headline).foregroundStyle(.black).padding(20).background(accent, in: RoundedRectangle(cornerRadius: 20))
                             }.disabled(store.startingWave)
+                            .contextMenu { Button("Микс ВК: для тебя") { store.startWave() }; Button("Микс из моей музыки ВК") { store.startWave(libraryOnly: true) } }
                             NavigationLink { VKCollectionView(destination: .chart) } label: { Image(systemName: "chart.bar.fill").font(.title2).foregroundStyle(.white).frame(width: 64, height: 64).background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 20)) }.accessibilityLabel("Чарт ВК")
                         }
                         if loading && page.blocks.isEmpty && page.albums.isEmpty { ContentSkeleton().transition(.opacity) }

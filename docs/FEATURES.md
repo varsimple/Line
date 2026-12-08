@@ -20,14 +20,14 @@ Search results and collection pages load additional pages as their pagination fo
 
 ## VK discovery
 
-- Personal VK Mix requests subsequent tracks to maintain a playback queue.
-- Similar starts VK's track mix using the chosen track's VK ID.
+- Personal VK Mix uses common; an optional My Music mix uses my_music. Subsequent requests increment append. Server ordering is preserved, with separate session history for track mixes and persistent recent history for the personal mix.
+- Similar directly starts VK's track_mix with the chosen track's entity_id; no legacy recommendation fallback, random ordering or truncated batches.
 - For a local file without a VK ID, matching requires an unambiguous title/artist match with a close duration.
 - Charts come from the VK chart section rather than a substitute recommendation list.
 - Artist tracks and releases have separate views. Artist tracks combine the catalog with performer-only search, including entries outside the short catalog showcase.
 - Album details are resolved by owner and playlist ID. A placeholder such as `unnamed` can be replaced by the actual album metadata.
 
-No methods that write likes, tracks or playlists to VK are allowed by the client.
+New hearts are synchronized with VK using audio.add/audio.delete. Pending desired states and returned own-library IDs are stored per account. Existing favorites are migrated only by an explicit action in the profile. Cleanup previews a snapshot and deletes sequentially; Stop preserves unfinished entries. Local cleanup is independent of VK cleanup. Neither operation resets VK recommendation history.
 
 ## Downloads and metadata
 

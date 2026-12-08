@@ -65,6 +65,9 @@ struct VKAlbum: Identifiable, Codable, Equatable, Hashable {
     var year: Int? = nil
     var count: Int? = nil
     var isAlbum: Bool? = nil
+    var playCount: Int? = nil
+    var followerCount: Int? = nil
+    var official: Bool? = nil
     var artists: [VKArtist] = []
     var kindLabel: String { isAlbum == true ? "Альбом" : isAlbum == false ? "Плейлист" : "Подборка" }
 }
@@ -117,9 +120,15 @@ struct VKPage: Codable {
     var links: [VKCatalogLink] = []
     var continuation: VKContinuation? = nil
     var release: VKAlbum? = nil
+    var sourceDescription: String? = nil
     mutating func append(_ page: VKPage) {
-        var trackIDs = Set(tracks.map { $0.vkID ?? $0.id.uuidString })
-        tracks += page.tracks.filter { trackIDs.insert($0.vkID ?? $0.id.uuidString).inserted }
+        if let source = page.sourceDescription, sourceDescription?.contains(source) != true {
+            let existing = sourceDescription.map { [$0] } ?? []
+            sourceDescription = (existing + [source]).joined(separator: " · ")
+        }
+        let genreTracks = sourceDescription != nil || page.sourceDescription != nil
+        var trackIDs = Set(tracks.map { genreTracks ? $0.recordingKey : ($0.vkID ?? $0.id.uuidString) })
+        tracks += page.tracks.filter { trackIDs.insert(genreTracks ? $0.recordingKey : ($0.vkID ?? $0.id.uuidString)).inserted }
         var albumIDs = Set(albums.map(\.id))
         albums += page.albums.filter { albumIDs.insert($0.id).inserted }
         var artistIDs = Set(artists.map(\.id))
@@ -364,5 +373,28 @@ struct GenrePreferences: Codable {
             if lastUsed[first] != lastUsed[second] { return (lastUsed[first] ?? .distantPast) > (lastUsed[second] ?? .distantPast) }
             return first.localizedStandardCompare(second) == .orderedAscending
         }.prefix(5))
+    }
+}
+
+// Collection popularity does not imply a globally ranked list of genre tracks.
+enum GenreCollectionPolicy {
+    static func normalize(_ text: String) -> String {
+        text.lowercased().folding(options: [.diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
+    }
+    static func select(_ albums: [VKAlbum], genre: String) -> VKAlbum? {
+        let query = normalize(genre)
+        guard !query.isEmpty else { return nil }
+        let aliases: [String: [String]] = ["phonk": ["фонк"], "hiphop": ["хипхоп"], "rap": ["рэп"], "rock": ["рок"], "pop": ["попмузыка"], "jazz": ["джаз"], "classical": ["классика"], "house": ["хаус"], "techno": ["техно"], "trance": ["транс"], "metal": ["метал"], "drumandbass": ["drumandbass", "drumnbass", "dnb", "драмнбейс"]]
+        let names = [query] + (aliases[query] ?? [])
+        return albums.enumerated().filter { _, album in
+            album.isAlbum != true && names.contains(where: { normalize(album.title).contains($0) })
+        }.sorted { lhs, rhs in
+            let a = lhs.element, b = rhs.element
+            if (a.official == true) != (b.official == true) { return a.official == true }
+            if (a.playCount ?? 0) != (b.playCount ?? 0) { return (a.playCount ?? 0) > (b.playCount ?? 0) }
+            if (a.followerCount ?? 0) != (b.followerCount ?? 0) { return (a.followerCount ?? 0) > (b.followerCount ?? 0) }
+            return lhs.offset < rhs.offset
+        }.first?.element
     }
 }

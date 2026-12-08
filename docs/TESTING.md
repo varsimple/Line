@@ -133,3 +133,14 @@ Charts are cached per VK account for fifteen minutes, restored before refresh an
 Listening stats support seven days, thirty days and a custom date interval. Tap a vertical bar to show listening time for that day/bucket. Longer intervals aggregate weeks/months. Legacy versions recorded daily time but only lifetime song/artist totals: a subset of those old days cannot have reconstructed track/play details and is labeled accordingly. Genre rankings use only VK metadata. Lyrics support both the current `audio_id`/timestamp format and legacy `lyrics_id`/plain text; availability is checked in the background, and the player icon is shown only after a nonempty lyric response is confirmed.
 
 Overview destinations (including search, chart and collections) show a small filled heart beside a track's action menu when it is in local Favorites. Toggle a like and verify the indicator updates immediately without refetching.
+
+
+### 0.0.3 synchronization
+
+`swiftc Line/Models.swift Line/VKLibrarySync.swift Tests/VKLibrarySyncChecks.swift -o /tmp/line-sync-checks && /tmp/line-sync-checks` checks rapid unlike during add, returned own IDs, persistence, retry, duplicate prevention, account isolation, non-mutating cleanup preview, sequential deletion and cancellation using a fake service. It never writes to a real VK account.
+
+Read-only live checks on the paired iPhone confirmed `common`, `my_music` and `track_mix` return tracks. `audio.getPopular` is unavailable with the current account/API (code 3); keyword search for phonk is not a genre popularity chart. A deliberate single-favorite live check confirmed an existing local favorite is present in the own VK library with no pending synchronization job. Unlike is covered by the fake service; no bulk account deletion is part of diagnostics.
+
+`swiftc Line/Models.swift Line/VKCatalogParser.swift Tests/GenreSelectionChecks.swift -o /tmp/line-genre-checks && /tmp/line-genre-checks` checks matching genre names/aliases, real collection-level play/follower metadata, official-source preference, release exclusion and source-label persistence. This is collection selection, not a global genre track ranking.
+
+The read-only 0.0.3 device diagnostic loaded 100 Phonk tracks with a further 100-item page (97 new normalized recordings), 35 Rock tracks, 3 tracks from each personal mix batch and 3 from the native track mix. The own-library snapshot contained 945 records, all owned by the active account. These are observed counts, not fixed API guarantees or proof of a global genre popularity ranking.

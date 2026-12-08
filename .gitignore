@@ -44,3 +44,8 @@ search-refresh-checks.json
 listening.json
 discovery-history.json
 unavailable.json
+
+# Account-scoped sync and discovery diagnostics
+vk-favorites-*.json
+discovery-v3-checks.json
+favorite-sync-checks.json

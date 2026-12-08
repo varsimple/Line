@@ -6,7 +6,10 @@
 | --- | --- |
 | `LineApp.swift` | App entry, MusicStore, local library views, track menu and player |
 | `Models.swift` | Codable library/music models, favorite ordering and pagination values |
-| `VKClient.swift` | Web login, Keychain credentials, token refresh, request pacing and read-method allowlist |
+| `VKClient.swift` | Web login, Keychain credentials, token refresh, request pacing and operation allowlist |
+| `VKLibrarySync.swift` | Account-scoped durable favorite queue, coalescing, retries and cleanup progress |
+| `VKLibraryAPI.swift` | Own-library pagination, reconciliation and mutation response handling |
+| `LibraryManagementView.swift` | Explicit migration, previews and separately confirmed local/VK cleanup |
 | `VKMusicAPI.swift` | Catalog/search/mix/artist/album operations and stream resolution |
 | `VKCatalogParser.swift` | Pure parsing of VK records, blocks, artwork and continuation tokens |
 | `VKViews.swift` | Overview loading, collection pages, destinations and pagination footer |
@@ -22,7 +25,7 @@
 | `ListeningProfileView.swift` | Listening periods, interactive charts and track/artist/genre rankings |
 | `LyricsView.swift` | On-demand lyrics presentation |
 | `TrackReordering.swift` | Native menu presentation, separate long-press gesture and row movement |
-| `VKIntegrationChecks.swift` | DEBUG-only, read-only live diagnostic runner |
+| `VKIntegrationChecks.swift` | DEBUG-only live diagnostics; favorite sync check is an explicit single-favorite write check |
 | `MacUpdater/` | Menu-bar companion, persistent schedule and installation script |
 
 ## Data flow
@@ -81,7 +84,7 @@ MusicStore owns AVPlayer, the current track and queue. Remote playback resolves 
 
 A like is saved before the transfer starts, so a failed transfer does not lose the favorite. A queue limits concurrent direct/HLS work to two transfers. Direct files are validated as audio before being marked downloaded. HLS delegates persist completed asset locations. Local artwork is fetched separately and can be retried later.
 
-A mix keeps a seed identity and generation. Recommendations arrive in batches and are filtered against a bounded recent ID/recording history. Seed recommendations are preferred for Similar, with mix batches as a fallback. A failed or exhausted response pauses automatic refills rather than repeatedly issuing requests every playback tick.
+A mix keeps a seed identity, incrementing append counter and generation. Personal playback uses common (or my_music on explicit selection); Similar uses track_mix with entity_id directly. Full batches preserve server order. Track mixes use session history, while the personal mix uses persisted recent recording history. Starting a new mix excludes its seed, not the unrelated previous queue. Transient read errors receive at most two retries with backoff; failed/exhausted refills pause rather than issuing requests every playback tick. Add/delete are reconciled by the durable account-scoped queue instead of blindly retried inside request.
 
 A shuffled bag draws each queued UUID once per cycle; appends do not reinsert consumed tracks. The next two eligible items are prepared ahead. A prepared asset can be reused, but an AVPlayerItem is never transferred to another AVPlayer: AVFoundation may retain its ownership asynchronously after detachment. Progress and loaded-range updates publish through a separate object so periodic ticks do not invalidate track lists.
 

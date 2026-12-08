@@ -5,6 +5,7 @@ extension MusicStore {
     func connect(_ client: VKClient) {
         guard vk == nil else { return }
         vk = client
+        vkLibrary.resume(client)
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         for file in ["catalog.getAudio-shape.json", "catalog.getAudioArtist-shape.json", "catalog.getAudioSearch-shape.json", "catalog.getSection-shape.json"] {
             try? FileManager.default.removeItem(at: documents.appendingPathComponent(file))
@@ -76,33 +77,25 @@ extension MusicStore {
     func discoveryBatch() async throws -> [Track] {
         guard let vk else { throw VKFailure.login }
         let generation = waveGeneration
-        var candidates: [Track] = []
-        if let seed = waveSeed {
-            do { candidates = try await vk.recommendations(seed: seed, offset: waveOffset) }
-            catch { try Task.checkCancellation() }
-            guard generation == waveGeneration else { throw CancellationError() }
-            waveOffset += 30
-        }
+        let candidates = try await vk.waveTracks(seed: waveSeed, append: waveAppend, libraryOnly: waveLibraryOnly)
+        guard generation == waveGeneration else { throw CancellationError() }
+        waveAppend += 1
         func fresh(_ candidates: [Track]) -> [Track] {
-            var ids = Set(queue.compactMap { knownTrack($0)?.playbackKey })
-            var recordings = Set(queue.compactMap { knownTrack($0)?.recordingKey })
+            let activeQueue = startingWave ? [] : queue
+            var ids = Set(activeQueue.compactMap { knownTrack($0)?.playbackKey })
+            var recordings = Set(activeQueue.compactMap { knownTrack($0)?.recordingKey })
             return candidates.filter { track in
-                guard !isUnavailable(track), !waveHistory.contains(track), !ids.contains(track.playbackKey), !recordings.contains(track.recordingKey) else { return false }
+                guard !isUnavailable(track), !(waveSeed == nil && !waveLibraryOnly ? waveHistory : similarHistory).contains(track), !ids.contains(track.playbackKey), !recordings.contains(track.recordingKey) else { return false }
                 ids.insert(track.playbackKey); recordings.insert(track.recordingKey); return true
             }
         }
-        var result = fresh(candidates)
-        if result.isEmpty {
-            candidates = try await vk.waveTracks(seed: waveSeed, append: waveAppend)
-            guard generation == waveGeneration else { throw CancellationError() }
-            waveAppend = true; result = fresh(candidates)
-        }
-        return result.shuffled()
+        return fresh(candidates)
     }
-    func startWave(from track: Track? = nil) {
+    func startWave(from track: Track? = nil, libraryOnly: Bool = false) {
         guard let vk else { error = VKFailure.login.localizedDescription; return }
         let generation = UUID(); waveGeneration = generation
         waveTask?.cancel(); waveFillTask?.cancel(); prefetchTask?.cancel(); prepared.removeAll()
+        shuffle = false
         loadingWave = false; startingWave = true; wavePausedForError = false; automaticFailures = 0
         waveTask = Task {
             defer { if waveGeneration == generation { startingWave = false } }
@@ -110,8 +103,8 @@ extension MusicStore {
                 let seed: String?
                 if let track { seed = try await vk.match(track).vkID } else { seed = nil }
                 guard waveGeneration == generation, !Task.isCancelled else { return }
-                waveSeed = seed; waveOffset = 0; waveAppend = false
-                if let track { waveHistory.insert(track) }
+                waveLibraryOnly = libraryOnly; waveSeed = seed; waveOffset = 0; waveAppend = 0; similarHistory = DiscoveryHistory()
+                if let track { similarHistory.insert(track) }
                 var tracks: [Track] = []
                 // Bounded attempts: never loop forever if the service repeats a page.
                 for _ in 0..<3 {
@@ -120,8 +113,8 @@ extension MusicStore {
                 }
                 guard waveGeneration == generation, !Task.isCancelled else { return }
                 guard !tracks.isEmpty else { throw VKFailure.unavailable("ВК пока не предложил новых треков. Попробуй другую песню или вернись позже.") }
-                let canonical = register(Array(tracks.prefix(10)))
-                waveTitle = track.map { "Похожие: " + $0.title } ?? "Моя волна"
+                let canonical = register(tracks)
+                waveTitle = track.map { "Микс ВК: " + $0.title } ?? (libraryOnly ? "Микс: моя музыка" : "Микс ВК: для тебя")
                 queue = canonical.map(\.id); shuffleCycle.reset(queue, current: canonical.first?.id)
                 advancePending = false; play(canonical[0])
             } catch is CancellationError {} catch {
@@ -151,7 +144,7 @@ extension MusicStore {
                     error = "Новые треки пока закончились. Попробуй другую волну — повторять уже сыгранное не будем."
                     return
                 }
-                queue += register(Array(tracks.prefix(10))).map(\.id)
+                queue += register(tracks).map(\.id)
                 prefetchUpcoming()
                 if advancePending { advancePending = false; next(automatic: true) }
             } catch is CancellationError {} catch {

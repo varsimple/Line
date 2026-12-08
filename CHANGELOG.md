@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.3 — Unreleased
+
+- Retry transient read-only API/rate-limit/server errors with bounded backoff, without blindly replaying add/delete requests.
+- Use the native VK track mix directly for Similar, preserve server ordering and complete batches, and increment mix continuation numbers.
+- Separate personal-wave history from track-mix sessions; add a My Music mix option.
+- Synchronize new hearts with VK through an account-scoped persistent queue, with coalescing, retry, own-copy tracking and reconciliation after interrupted requests.
+- Replace arbitrary genre playlist concatenation and literal audio keyword fallback with a matching collection selected by available official/play/follower signals. Preserve collection order and pagination; label its source rather than claiming a global genre chart.
+- Add explicit migration of existing favorites and separate local/VK library cleanup, including preview, progress and Stop. No library is cleared automatically.
+
+
 ## 0.0.2 — 2026-12-08
 
 ### Playback and performance

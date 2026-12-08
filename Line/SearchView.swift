@@ -119,6 +119,7 @@ struct SearchView: View {
                         }
                     }
                     if category == 0 && selectedGenres.isEmpty && !results.submitted.isEmpty { Label("По популярности ВК", systemImage: "chart.line.downtrend.xyaxis").font(.caption).foregroundStyle(.secondary) }
+                    if category == 0 && !selectedGenres.isEmpty { Label("Подборки ВК · порядок автора" + (results.page.sourceDescription.map { " · " + $0 } ?? ""), systemImage: "music.note.list").font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                     if results.loading { ContentSkeleton(kind: category == 1 ? .artists : category >= 2 ? .albums : .tracks).transition(.opacity) }
                     if let error = results.error {
                         VStack(spacing: 12) { Text(error).font(.subheadline).foregroundStyle(.secondary); Button("Повторить") { submit(resetCategory: false) } }.frame(maxWidth: .infinity)

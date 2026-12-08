@@ -46,7 +46,10 @@ import UniformTypeIdentifiers
     @Published var unavailable: Set<String> = []
     var waveHistory = DiscoveryHistory()
     var waveOffset = 0
-    var waveAppend = false
+    var waveAppend = 0
+    var waveLibraryOnly = false
+    var similarHistory = DiscoveryHistory()
+    let vkLibrary = VKLibrarySync()
     var automaticFailures = 0
     let statistics = ListeningStatistics()
     private var listeningTick = ProcessInfo.processInfo.systemUptime
@@ -228,7 +231,7 @@ import UniformTypeIdentifiers
         statistics.flush()
         if tracks != nil { automaticFailures = 0; playbackHistory = [] }
         if let tracks {
-            waveGeneration = UUID(); waveTitle = nil; waveTask?.cancel(); waveFillTask?.cancel(); loadingWave = false; startingWave = false
+            waveGeneration = UUID(); waveTitle = nil; waveSeed = nil; waveTask?.cancel(); waveFillTask?.cancel(); loadingWave = false; startingWave = false
             var seen = Set<UUID>(); queue = register(tracks).map(\.id).filter { seen.insert($0).inserted }
 
         }
@@ -259,7 +262,9 @@ import UniformTypeIdentifiers
                 if rememberHistory, let previous = current, previous.id != ready.id { playbackHistory.append(previous.id); if playbackHistory.count > 200 { playbackHistory.removeFirst() } }
                 current = ready; position = 0; duration = ready.duration; progress.buffered = 0
                 sessionSeconds = 0; sessionQualified = false; listeningTick = ProcessInfo.processInfo.systemUptime
-                waveHistory.insert(ready)
+                if waveTitle != nil {
+                    if waveSeed != nil || waveLibraryOnly { similarHistory.insert(ready) } else { waveHistory.insert(ready) }
+                }
                 if let data = try? JSONEncoder().encode(waveHistory) { try? data.write(to: root.appendingPathComponent("discovery-history.json"), options: .atomic) }
                 let item: AVPlayerItem
                 if let warmedItem = cached?.1.makePlaybackItem() {
@@ -354,6 +359,7 @@ import UniformTypeIdentifiers
         setFavorite(track, value: !(knownTrack(track.id)?.favorite ?? track.favorite))
     }
     func setFavorite(_ track: Track, value: Bool) {
+        guard !vkLibrary.cleaning else { error = "Сначала останови очистку музыки ВК"; return }
         let canonical = register([track])[0]
         if !library.tracks.contains(where: { $0.id == canonical.id }) { library.tracks.append(canonical) }
         guard let index = library.tracks.firstIndex(where: { $0.id == canonical.id }) else { return }
@@ -365,6 +371,7 @@ import UniformTypeIdentifiers
         if current?.id == canonical.id { current = library.tracks[index] }
         save()
         if value { download(library.tracks[index]) }
+        if let vk { vkLibrary.setFavorite(canonical, value: value, client: vk) }
     }
     func download(_ track: Track) {
         let track = register([track])[0]
@@ -442,15 +449,15 @@ import UniformTypeIdentifiers
         guard let index = library.playlists.firstIndex(where: { $0.id == playlist.id }) else { return }
         library.playlists[index].tracks.removeAll { $0 == track.id }; save()
     }
-    func delete(_ track: Track) {
+    func delete(_ track: Track, persistChanges: Bool = true) {
         pendingDownloads.removeAll { $0 == track.id }; downloading.remove(track.id)
         downloads[track.id]?.cancel(); hls.cancel(track.id); downloadErrors.remove(track.id)
         if let path = track.localAssetPath { try? FileManager.default.removeItem(at: URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(path)) }
         if let artwork = track.artworkFilename { try? FileManager.default.removeItem(at: root.appendingPathComponent(artwork)) }
-        if current?.id == track.id { pause(); player.replaceCurrentItem(with: nil); current = nil }
+        if current?.id == track.id { pause(); player.replaceCurrentItem(with: nil); current = nil; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
         library.tracks.removeAll { $0.id == track.id }; queue.removeAll { $0 == track.id }
         for index in library.playlists.indices { library.playlists[index].tracks.removeAll { $0 == track.id } }
-        if !track.filename.isEmpty { try? FileManager.default.removeItem(at: root.appendingPathComponent(track.filename)) }; save()
+        if !track.filename.isEmpty { try? FileManager.default.removeItem(at: root.appendingPathComponent(track.filename)) }; if persistChanges { save() }
     }
     func updateNowPlaying() {
         guard let current else { return }
@@ -474,12 +481,14 @@ func timestamp(_ value: Double) -> String { let seconds = Int(max(0, value.isFin
     var body: some Scene { WindowGroup { RootView().environmentObject(store).environmentObject(vk).environmentObject(vk.overview).task {
         store.connect(vk)
         #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--verify-favorite-sync") { await FavoriteSyncIntegrationChecks.run(vk) }
+        if ProcessInfo.processInfo.arguments.contains("--verify-discovery-v3") { await DiscoveryV3Checks.run(vk) }
         if ProcessInfo.processInfo.arguments.contains("--verify-vk") { await VKIntegrationChecks.run(vk) }
         if ProcessInfo.processInfo.arguments.contains("--verify-playback") { await PlaybackIntegrationChecks.run() }
         if ProcessInfo.processInfo.arguments.contains("--verify-music-features") { await MusicFeatureIntegrationChecks.run(vk) }
         if ProcessInfo.processInfo.arguments.contains("--verify-search-refresh") { await SearchRefreshIntegrationChecks.run(vk) }
         #endif
-    }.onChange(of: scenePhase) { _, phase in if phase != .active { store.statistics.flush() } }.preferredColorScheme(.dark).tint(accent) } }
+    }.onChange(of: vk.connected) { _, connected in if connected { store.vkLibrary.resume(vk) } }.onChange(of: scenePhase) { _, phase in if phase != .active { store.statistics.flush() } else { store.vkLibrary.resume(vk) } }.preferredColorScheme(.dark).tint(accent) } }
 }
 
 struct Cover: View {
@@ -599,7 +608,7 @@ struct TrackRow: View {
             if index > 0 { actions.append(action("Выше", "arrow.up") { store.moveFavorite(track.id, to: context[index - 1].id) }) }
             if index + 1 < context.count { actions.append(action("Ниже", "arrow.down") { store.moveFavorite(track.id, to: context[index + 1].id) }) }
         }
-        actions.append(action("Похожие", "sparkles") { store.startWave(from: track) })
+        actions.append(action("Микс по треку", "waveform") { store.startWave(from: track) })
         if let album = track.album { actions.append(action("Альбом", "square.stack") { destination = .album(album) }) }
         for artist in track.artists ?? [] { actions.append(action(artist.name, "person") { destination = .artist(artist) }) }
         if !store.isDownloaded(track), !store.downloading.contains(track.id), !store.hls.active.contains(track.id) {
@@ -704,7 +713,7 @@ struct PlayerView: View {
                         Button { showQueue = true } label: { Label("Очередь", systemImage: "list.bullet") }
                         if let track = store.current {
                             if store.lyricsAvailableTrackID == track.id { Button { lyricsTrack = track } label: { Label("Текст песни", systemImage: "text.alignleft") } }
-                            Button { store.startWave(from: track) } label: { Label("Похожие", systemImage: "sparkles") }
+                            Button { store.startWave(from: track) } label: { Label("Микс по треку", systemImage: "waveform") }
                             if let album = track.album { Button { destination = .album(album) } label: { Label("Альбом", systemImage: "square.stack") } }
                             ForEach(track.artists ?? []) { artist in Button(artist.name) { destination = .artist(artist) } }
                             if !store.isDownloaded(track) { Button { store.download(track) } label: { Label("Скачать", systemImage: "arrow.down.circle") } }

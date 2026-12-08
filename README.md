@@ -6,7 +6,7 @@
 
 A native iPhone music player built with SwiftUI. Discover music through VK and keep your favorites, playlists and downloaded collection on your device.
 
-**Version 0.0.2 · iOS 17.4+ · Swift 5 · SwiftUI · AVFoundation**
+**Version 0.0.3 (unreleased) · iOS 17.4+ · Swift 5 · SwiftUI · AVFoundation**
 
 The app currently has a Russian-language interface. This repository's documentation is in English.
 
@@ -16,7 +16,7 @@ The app currently has a Russian-language interface. This repository's documentat
 - **Favorites first:** the Music tab opens Favorites by default. Change track order using the three-dot handle or the Move Up / Move Down menu actions.
 - **Overview:** personal recommendation cards, VK Mix, charts and discovery sections. Open a card to load its track list; the overview does not expand every list in the feed.
 - **Dedicated search:** VK popularity-ordered track results, separate release/user-playlist categories and independent pagination; local library search remains available.
-- **Genres:** searchable multi-selection with custom names and frequent choices; genre tracks and collections stay in their respective result categories.
+- **Genres:** searchable multi-selection with custom names and frequent choices; matching VK collections provide tracks in their author’s order, with a visible source label. This is not a global genre popularity chart. Tracks, albums and playlists stay in their respective result categories.
 - **Discovery:** start a personal mix or a track-based mix from a song's menu.
 - **Artists and releases:** browse artist tracks and releases separately, with pagination and album metadata lookup.
 - **Offline collection:** liking a track adds it to local Favorites and queues a download. Audio, artwork and metadata are stored locally.
@@ -24,7 +24,7 @@ The app currently has a Russian-language interface. This repository's documentat
 - **Listening profile:** local listening totals, track/artist/genre rankings, selectable periods and tappable charts. Available VK lyrics can be opened from the player.
 - **Mac companion:** a menu-bar **L** app can rebuild, sign and reinstall Line on a paired iPhone over Wi-Fi every three days.
 
-**VK is a read-only source.** Line does not add likes, tracks or playlists to your VK library. The integration uses unofficial web endpoints, which may change.
+**VK library sync:** new hearts add VK tracks to your VK music; removing a heart removes the linked copy. A persistent account-scoped queue retries failed changes. Music → profile → Music and VK sync provides migration of existing favorites and separate, confirmed cleanup of Line or VK music. The integration uses unofficial web endpoints, which may change.
 
 ## Run on your iPhone
 

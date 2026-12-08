@@ -18,6 +18,9 @@ struct VKCredentials: Codable {
     private let session: URLSession
     let overview = OverviewState()
     let chartCache = ChartCache()
+    var genreSources: [String: VKAlbum] = [:]
+    var favoriteSourceCache: [String: Track] = [:]
+    var ownMusicCache: (String, Date, [Track])?
     var lyricsCache: [String: String] = [:]
     var albumDetailsCache: [String: VKAlbum] = [:]
     private var nextRequestDate = Date.distantPast
@@ -25,7 +28,7 @@ struct VKCredentials: Codable {
     let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
     var userID: String { credentials?.userID ?? "" }
     // Deliberately excludes all library, playlist and like mutations.
-    private let readMethods: Set<String> = ["audio.getLyrics", "audio.searchAlbums", "audio.searchPlaylists", "audio.getRecommendations", "audio.search", "audio.getById", "audio.get", "audio.getPlaylistById", "audio.getStreamMixAudios", "catalog.getAudio", "catalog.getAudioSearch", "catalog.getAudioArtist", "catalog.getSection"]
+    private let allowedMethods: Set<String> = ["audio.add", "audio.delete", "audio.getLyrics", "audio.searchAlbums", "audio.searchPlaylists", "audio.getRecommendations", "audio.search", "audio.getById", "audio.get", "audio.getPlaylistById", "audio.getStreamMixAudios", "catalog.getAudio", "catalog.getAudioSearch", "catalog.getAudioArtist", "catalog.getSection"]
     init() {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 20
@@ -99,12 +102,18 @@ struct VKCredentials: Codable {
         return try await task.value
     }
     func request(_ method: String, _ parameters: [String: String] = [:]) async throws -> Any {
-        guard readMethods.contains(method) else { throw VKFailure.unavailable("Эта операция ВК отключена в Line") }
+        guard allowedMethods.contains(method) else { throw VKFailure.unavailable("Эта операция ВК отключена в Line") }
+        let mutation = method == "audio.add" || method == "audio.delete"
+        let expectedAccount = userID
         var auth: VKCredentials
         if let saved = credentials, saved.expires > Date().addingTimeInterval(30) { auth = saved }
         else { auth = try await refresh() }
-        for attempt in 0...1 {
+        let canRetry = !mutation
+        for attempt in 0...2 {
             try Task.checkCancellation()
+            if mutation, expectedAccount.isEmpty || auth.userID != expectedAccount {
+                throw VKFailure.unavailable("Аккаунт ВК изменился. Открой синхронизацию снова.")
+            }
             let start = max(Date(), nextRequestDate)
             nextRequestDate = start.addingTimeInterval(0.4)
             let delay = start.timeIntervalSinceNow
@@ -119,16 +128,22 @@ struct VKCredentials: Codable {
             request.setValue("https://vk.ru/", forHTTPHeaderField: "Referer")
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else { throw VKFailure.format }
-            if http.statusCode == 401, attempt == 0 { auth = try await refresh(); continue }
+            if http.statusCode == 401, attempt < 2 { auth = try await refresh(); continue }
             guard (200...299).contains(http.statusCode) else {
+                if canRetry, attempt < 2, http.statusCode == 429 || (500...599).contains(http.statusCode) {
+                    try await Task.sleep(nanoseconds: UInt64(attempt + 1) * 1_000_000_000); continue
+                }
                 throw VKFailure.unavailable(http.statusCode == 429 ? "Слишком много запросов. Попробуй чуть позже." : "ВК временно недоступен (\(http.statusCode))")
             }
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw VKFailure.format }
             if let error = json["error"] as? [String: Any] {
                 let code = error["error_code"] as? Int ?? 0
                 if code == 5 {
-                    if attempt == 0 { auth = try await refresh(); continue }
+                    if attempt < 2 { auth = try await refresh(); continue }
                     connected = false; throw VKFailure.login
+                }
+                if canRetry, attempt < 2, [1, 6, 9, 10].contains(code) {
+                    try await Task.sleep(nanoseconds: UInt64(attempt + 1) * 1_000_000_000); continue
                 }
                 if method == "audio.getById", [15, 200, 201, 202, 203].contains(code) { throw VKFailure.trackUnavailable }
                 // Do not surface raw responses: they can contain credentials and request parameters.

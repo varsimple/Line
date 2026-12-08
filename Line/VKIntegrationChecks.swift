@@ -137,7 +137,7 @@ import AVFoundation
             let genre = try await vk.genrePage("phonk")
             report["genreTracks"] = genre.tracks.count; report["genrePlaylists"] = genre.albums.count; save()
             let first = try await vk.waveTracks()
-            let second = try await vk.waveTracks(append: true)
+            let second = try await vk.waveTracks(append: 1)
             report["waveBatchCount"] = first.count; report["waveNextBatchCount"] = second.count
             report["waveUniqueRecordings"] = Set((first + second).map(\.recordingKey)).count; save()
             if let seed = first.first?.vkID {
@@ -188,6 +188,70 @@ import AVFoundation
             report["finished"] = true
         } catch { report["error"] = error.localizedDescription }
         save()
+    }
+}
+#endif
+
+#if DEBUG
+@MainActor enum DiscoveryV3Checks {
+    static func run(_ client: VKClient) async {
+        let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("discovery-v3-checks.json")
+        var report: [String: Any] = ["finished": false]
+        func save() { if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) { try? data.write(to: file) } }
+        save()
+        do {
+            let first = try await client.waveTracks()
+            let next = try await client.waveTracks(append: 1)
+            report["personalBatches"] = [first.count, next.count]; save()
+            let libraryMix = try await client.waveTracks(libraryOnly: true)
+            report["myMusicMix"] = libraryMix.count
+            let own = try await client.myMusicSnapshot()
+            report["ownCount"] = own.count
+            report["ownIDsMatchAccount"] = own.allSatisfy { $0.vkID?.hasPrefix(client.userID + "_") == true }; save()
+            for genre in ["Phonk", "Rock"] {
+                do {
+                    let page = try await client.genrePage(genre)
+                    report["genre-" + genre] = ["count": page.tracks.count, "source": page.sourceDescription ?? "", "hasMore": page.continuation != nil, "titles": page.tracks.prefix(5).map { $0.artist + " — " + $0.title }]
+                    if let cursor = page.continuation {
+                        let more = try await client.continuePage(cursor)
+                        report["genre-next-" + genre] = ["count": more.tracks.count, "newRecordings": Set(more.tracks.map(\.recordingKey)).subtracting(Set(page.tracks.map(\.recordingKey))).count]
+                    }
+                } catch { report["genre-" + genre] = error.localizedDescription }; save()
+            }
+            if let seed = first.first?.vkID {
+                let mix = try await client.waveTracks(seed: seed)
+                report["nativeTrackMix"] = mix.count
+            }
+            report["finished"] = true
+        } catch { report["error"] = error.localizedDescription }
+        save()
+    }
+}
+#endif
+
+#if DEBUG
+@MainActor enum FavoriteSyncIntegrationChecks {
+    static func run(_ client: VKClient) async {
+        let root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let file = root.appendingPathComponent("favorite-sync-checks.json")
+        var report: [String: Any] = ["finished": false]
+        do {
+            let library = try JSONDecoder().decode(Library.self, from: Data(contentsOf: root.appendingPathComponent("library.json")))
+            guard let track = library.tracks.first(where: { $0.favorite && $0.vkID != nil }) else { return }
+            let sync = VKLibrarySync()
+            sync.setFavorite(track, value: true, client: client)
+            for _ in 0..<1200 {
+                if !sync.working { break }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            report["pending"] = sync.pending
+            report["message"] = sync.message
+            let copy = try await client.findInMyMusic(track.vkID!)
+            report["favoritePresentInVK"] = copy != nil
+            report["copyBelongsToAccount"] = copy?.hasPrefix(client.userID + "_") == true
+            report["finished"] = true
+        } catch { report["error"] = error.localizedDescription }
+        if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) { try? data.write(to: file) }
     }
 }
 #endif

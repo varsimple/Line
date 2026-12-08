@@ -5,6 +5,7 @@ private enum ListeningPeriod: String, CaseIterable {
     case week = "Неделя", month = "Месяц", custom = "Период"
 }
 struct ListeningProfileView: View {
+    @EnvironmentObject var store: MusicStore
     @ObservedObject var statistics: ListeningStatistics
     @State private var period: ListeningPeriod = .week
     @State private var customStart = Calendar.current.date(byAdding: .day, value: -29, to: Date())!
@@ -36,6 +37,7 @@ struct ListeningProfileView: View {
                         Text("Слушаешь с " + dateLabel(statistics.totals.started)).font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                NavigationLink { LibraryManagementView(sync: store.vkLibrary) } label: { Label("Музыка и синхронизация ВК", systemImage: "arrow.triangle.2.circlepath") }
                 Picker("Период статистики", selection: $period) { ForEach(ListeningPeriod.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
                 if period == .custom {
                     Button { choosingPeriod = true } label: { Label(dateLabel(start) + " — " + dateLabel(end), systemImage: "calendar") }.font(.subheadline)

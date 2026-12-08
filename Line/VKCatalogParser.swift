@@ -35,7 +35,11 @@ enum VKCatalogParser {
         guard !owner.isEmpty, !id.isEmpty, !title.isEmpty else { return nil }
         return VKAlbum(ownerID: owner, playlistID: id, title: title, accessKey: raw["access_key"] as? String,
                        artworkURL: image(raw["photo"] ?? raw["thumb"]), year: raw["year"] as? Int, count: raw["count"] as? Int,
-                       isAlbum: collectionType(raw), artists: records(raw["main_artists"]).compactMap(artist))
+                       isAlbum: collectionType(raw),
+                       playCount: Int(text(raw["plays"])),
+                       followerCount: Int(text(raw["followers"])),
+                       official: raw["is_official"] as? Bool ?? raw["verified"] as? Bool,
+                       artists: records(raw["main_artists"]).compactMap(artist))
     }
     static func collectionType(_ raw: [String: Any]) -> Bool? {
         if let value = raw["is_album"] as? Bool { return value }
