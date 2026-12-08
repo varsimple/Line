@@ -27,27 +27,39 @@ extension MusicStore {
         for track in library.tracks where track.favorite && !isDownloaded(track) && !hls.active.contains(track.id) { download(track) }
     }
     @discardableResult func register(_ tracks: [Track]) -> [Track] {
-        tracks.map { input in
-            guard let vkID = input.vkID else { return library.tracks.first { $0.id == input.id } ?? input }
-            if let localIndex = library.tracks.firstIndex(where: { $0.vkID == vkID }) {
-                let saved = library.tracks[localIndex]
-                var track = input
-                track.id = saved.id; track.favorite = saved.favorite; track.filename = saved.filename
+        var catalog = Dictionary(catalogTracks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        var byVK = Dictionary((library.tracks + catalogTracks).compactMap { track in track.vkID.map { ($0, track.id) } }, uniquingKeysWith: { first, _ in first })
+        let local = Dictionary(library.tracks.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        var savedTracks = library.tracks
+        let result = tracks.map { input -> Track in
+            var track = input
+            if let vkID = input.vkID, let id = byVK[vkID] { track.id = id }
+            if let index = local[track.id] {
+                let saved = savedTracks[index]
+                track.favorite = saved.favorite; track.filename = saved.filename
                 track.localAssetPath = saved.localAssetPath; track.artworkFilename = saved.artworkFilename
                 if track.album == nil { track.album = saved.album }
                 if track.artworkURL == nil { track.artworkURL = saved.artworkURL }
                 if track.artists?.isEmpty != false { track.artists = saved.artists }
-                library.tracks[localIndex] = track
-                return track
-            }
-            var track = input
-            if let index = catalogTracks.firstIndex(where: { $0.vkID == vkID }) {
-                track.id = catalogTracks[index].id
-                catalogTracks[index] = track
-            } else { catalogTracks.append(track) }
+                if track.genreID == nil { track.genreID = saved.genreID }
+                if track.genreName == nil { track.genreName = saved.genreName }
+                if track.lyricsID == nil { track.lyricsID = saved.lyricsID }
+                if track.hasLyrics == nil { track.hasLyrics = saved.hasLyrics }
+                if track.metadataCheckedAt == nil { track.metadataCheckedAt = saved.metadataCheckedAt }
+                if track != saved { savedTracks[index] = track }
+            } else { catalog[track.id] = track }
+            if let vkID = track.vkID { byVK[vkID] = track.id }
             return track
         }
+        if savedTracks != library.tracks { library.tracks = savedTracks }
+        let protected = Set(queue + result.map(\.id) + [current?.id].compactMap { $0 })
+        var seen = Set<UUID>()
+        let ordered = (catalogTracks.map(\.id) + result.map(\.id)).reversed().filter { seen.insert($0).inserted }.reversed()
+        let keep = protected.union(ordered.suffix(400))
+        catalogTracks = ordered.compactMap { keep.contains($0) ? catalog[$0] : nil }
+        return result
     }
+
     func saveArtwork(_ id: UUID) async {
         guard let track = library.tracks.first(where: { $0.id == id }), track.artworkFilename == nil, let url = track.artworkURL else { return }
         do {
@@ -61,50 +73,88 @@ extension MusicStore {
             save()
         } catch { /* Audio remains available; artwork can be fetched on the next launch. */ }
     }
+    func discoveryBatch() async throws -> [Track] {
+        guard let vk else { throw VKFailure.login }
+        let generation = waveGeneration
+        var candidates: [Track] = []
+        if let seed = waveSeed {
+            do { candidates = try await vk.recommendations(seed: seed, offset: waveOffset) }
+            catch { try Task.checkCancellation() }
+            guard generation == waveGeneration else { throw CancellationError() }
+            waveOffset += 30
+        }
+        func fresh(_ candidates: [Track]) -> [Track] {
+            var ids = Set(queue.compactMap { knownTrack($0)?.playbackKey })
+            var recordings = Set(queue.compactMap { knownTrack($0)?.recordingKey })
+            return candidates.filter { track in
+                guard !isUnavailable(track), !waveHistory.contains(track), !ids.contains(track.playbackKey), !recordings.contains(track.recordingKey) else { return false }
+                ids.insert(track.playbackKey); recordings.insert(track.recordingKey); return true
+            }
+        }
+        var result = fresh(candidates)
+        if result.isEmpty {
+            candidates = try await vk.waveTracks(seed: waveSeed, append: waveAppend)
+            guard generation == waveGeneration else { throw CancellationError() }
+            waveAppend = true; result = fresh(candidates)
+        }
+        return result.shuffled()
+    }
     func startWave(from track: Track? = nil) {
         guard let vk else { error = VKFailure.login.localizedDescription; return }
         let generation = UUID(); waveGeneration = generation
-        waveTask?.cancel(); startingWave = true; wavePausedForError = false
+        waveTask?.cancel(); waveFillTask?.cancel(); prefetchTask?.cancel(); prepared.removeAll()
+        loadingWave = false; startingWave = true; wavePausedForError = false; automaticFailures = 0
         waveTask = Task {
             defer { if waveGeneration == generation { startingWave = false } }
             do {
                 let seed: String?
                 if let track { seed = try await vk.match(track).vkID } else { seed = nil }
-                let first = try await vk.waveTrack(seed: seed)
                 guard waveGeneration == generation, !Task.isCancelled else { return }
-                waveSeed = seed; waveTitle = track.map { "Похожие: " + $0.title } ?? "Моя волна"
-                let canonical = register([first])[0]; queue = [canonical.id]
-                advancePending = false; play(canonical); fillWave()
+                waveSeed = seed; waveOffset = 0; waveAppend = false
+                if let track { waveHistory.insert(track) }
+                var tracks: [Track] = []
+                // Bounded attempts: never loop forever if the service repeats a page.
+                for _ in 0..<3 {
+                    tracks = try await discoveryBatch()
+                    if !tracks.isEmpty { break }
+                }
+                guard waveGeneration == generation, !Task.isCancelled else { return }
+                guard !tracks.isEmpty else { throw VKFailure.unavailable("ВК пока не предложил новых треков. Попробуй другую песню или вернись позже.") }
+                let canonical = register(Array(tracks.prefix(10)))
+                waveTitle = track.map { "Похожие: " + $0.title } ?? "Моя волна"
+                queue = canonical.map(\.id); shuffleCycle.reset(queue, current: canonical.first?.id)
+                advancePending = false; play(canonical[0])
             } catch is CancellationError {} catch {
                 if waveGeneration == generation { self.error = error.localizedDescription }
             }
         }
     }
     func fillWave() {
-        guard let vk, waveTitle != nil, !loadingWave, !wavePausedForError else { return }
+        guard vk != nil, waveTitle != nil, !startingWave, !loadingWave, !wavePausedForError else { return }
         let index = current.flatMap { queue.firstIndex(of: $0.id) } ?? -1
-        guard queue.count - index < 4 else { return }
-        let generation = waveGeneration, seed = waveSeed
+        let ahead = shuffle ? shuffleCycle.remaining.count : queue.count - index - 1
+        guard ahead < 5 || advancePending else { return }
+        let generation = waveGeneration
         loadingWave = true
-        Task {
-            defer { loadingWave = false }
+        waveFillTask = Task {
+            defer { if generation == waveGeneration { loadingWave = false } }
             do {
-                var added = 0
-                for _ in 0..<4 {
-                    let track = try await vk.waveTrack(seed: seed)
-                    guard generation == waveGeneration else { return }
-                    let canonical = register([track])[0]
-                    guard !queue.contains(canonical.id) else { continue }
-                    queue.append(canonical.id); added += 1
-                    if added == 2 { break }
+                var tracks: [Track] = []
+                for _ in 0..<3 {
+                    tracks = try await discoveryBatch()
+                    if !tracks.isEmpty { break }
                 }
-                guard added > 0 else {
+                guard !Task.isCancelled, generation == waveGeneration else { return }
+                guard !tracks.isEmpty else {
                     wavePausedForError = true; advancePending = false
-                    error = "ВК пока не вернул новые треки. Попробуй продолжить волну позже."
+                    if ahead == 0 { pause() }
+                    error = "Новые треки пока закончились. Попробуй другую волну — повторять уже сыгранное не будем."
                     return
                 }
-                if advancePending { advancePending = false; next() }
-            } catch {
+                queue += register(Array(tracks.prefix(10))).map(\.id)
+                prefetchUpcoming()
+                if advancePending { advancePending = false; next(automatic: true) }
+            } catch is CancellationError {} catch {
                 if generation == waveGeneration { self.error = error.localizedDescription; advancePending = false; wavePausedForError = true }
             }
         }

@@ -1,4 +1,5 @@
 import SwiftUI
+import ImageIO
 
 // Destinations keep source IDs, not expiring media URLs.
 enum VKDestination: Identifiable {
@@ -14,18 +15,74 @@ enum VKDestination: Identifiable {
         switch self { case .chart: return "Чарт ВК"; case .album(let album): return album.title; case .artist(let artist): return artist.name; case .section(_, let title): return title; case .block(let block): return block.title }
     }
 }
+// Decode thumbnails off the main thread and share a bounded cache across screens.
+private final class ArtworkCache: @unchecked Sendable {
+    static let shared = ArtworkCache()
+    let images = NSCache<NSString, UIImage>()
+    let session: URLSession
+    init() {
+        images.totalCostLimit = 32 * 1024 * 1024; images.countLimit = 250
+        let configuration = URLSessionConfiguration.default
+        configuration.httpMaximumConnectionsPerHost = 4
+        configuration.timeoutIntervalForRequest = 20
+        configuration.urlCache = URLCache(memoryCapacity: 4 * 1024 * 1024, diskCapacity: 64 * 1024 * 1024, diskPath: "artwork")
+        session = URLSession(configuration: configuration)
+    }
+    func image(_ url: URL, pixels: Int) async -> UIImage? {
+        let key = "\(url.absoluteString)#\(pixels)" as NSString
+        if let image = images.object(forKey: key) { return image }
+        let worker = Task.detached(priority: .utility) {
+            let data: Data
+            do {
+                if url.isFileURL { data = try Data(contentsOf: url) }
+                else {
+                    let (received, response) = try await self.session.data(from: url)
+                    guard (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) ?? false else { return nil as UIImage? }
+                    data = received
+                }
+                try Task.checkCancellation()
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                      let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: pixels, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { return nil }
+                let image = UIImage(cgImage: cg)
+                self.images.setObject(image, forKey: key, cost: cg.bytesPerRow * cg.height)
+                return image
+            } catch { return nil }
+        }
+        return await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
+    }
+}
+private struct CachedArtwork: View {
+    var url: URL?
+    var size: CGFloat
+    var symbol = "music.note"
+    @State private var image: UIImage?
+    private var pixels: Int { size <= 80 ? 180 : 1000 }
+    private var identity: String { "\(url?.absoluteString ?? "")#\(pixels)" }
+    var body: some View {
+        Group {
+            if let image { Image(uiImage: image).resizable().scaledToFill() }
+            else { Cover(size: size, symbol: symbol) }
+        }.frame(width: size, height: size).clipped()
+            .task(id: identity) {
+                image = nil
+                guard let url else { return }
+                let loaded = await ArtworkCache.shared.image(url, pixels: pixels)
+                guard !Task.isCancelled else { return }
+                image = loaded
+            }
+    }
+}
 struct TrackArtwork: View {
     var track: Track
     var size: CGFloat
-    private var localImage: UIImage? {
-        guard let filename = track.artworkFilename else { return nil }
-        return UIImage(contentsOfFile: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(filename).path)
+    private var url: URL? {
+        if let filename = track.artworkFilename {
+            return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(filename)
+        }
+        return track.artworkURL
     }
     var body: some View {
-        Group {
-            if let localImage { Image(uiImage: localImage).resizable().scaledToFill() }
-            else { AsyncImage(url: track.artworkURL) { image in image.resizable().scaledToFill() } placeholder: { Cover(size: size) } }
-        }.frame(width: size, height: size).clipped().clipShape(RoundedRectangle(cornerRadius: size * 0.12)).accessibilityHidden(true)
+        CachedArtwork(url: url, size: size).clipShape(RoundedRectangle(cornerRadius: size * 0.12)).accessibilityHidden(true)
     }
 }
 struct RemoteArtwork: View {
@@ -33,22 +90,21 @@ struct RemoteArtwork: View {
     var size: CGFloat
     var symbol = "music.note.list"
     var body: some View {
-        AsyncImage(url: url) { image in image.resizable().scaledToFill() } placeholder: { Cover(size: size, symbol: symbol) }
-            .frame(width: size, height: size).clipped().clipShape(RoundedRectangle(cornerRadius: size * 0.12))
+        CachedArtwork(url: url, size: size, symbol: symbol).clipShape(RoundedRectangle(cornerRadius: size * 0.12))
     }
 }
 struct DiscoverView: View {
     @EnvironmentObject var vk: VKClient
     @EnvironmentObject var store: MusicStore
     @State private var login = false
-    @State private var page = VKPage()
-    @State private var loading = false
-    @State private var message: String?
-    @State private var generation = UUID()
-    @State private var loadingMore = false
-    @State private var moreError: String?
-    @State private var seenPages: Set<String> = []
-    @State private var pendingPages: [VKContinuation] = []
+    @EnvironmentObject private var overview: OverviewState
+    var active = true
+    private var page: VKPage { overview.page }
+    private var loading: Bool { overview.loading }
+    private var loadingMore: Bool { overview.loadingMore }
+    private var message: String? { overview.message }
+    private var moreError: String? { overview.moreError }
+    private var pendingPages: [VKContinuation] { overview.pendingPages }
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -66,7 +122,7 @@ struct DiscoverView: View {
                             }.disabled(store.startingWave)
                             NavigationLink { VKCollectionView(destination: .chart) } label: { Image(systemName: "chart.bar.fill").font(.title2).foregroundStyle(.white).frame(width: 64, height: 64).background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 20)) }.accessibilityLabel("Чарт ВК")
                         }
-                        if loading { ProgressView().frame(maxWidth: .infinity).padding(30) }
+                        if loading && page.blocks.isEmpty && page.albums.isEmpty { ContentSkeleton().transition(.opacity) }
                         if let message {
                             VStack(spacing: 12) { Text(message).font(.subheadline).foregroundStyle(.secondary); Button("Повторить") { Task { await load() } } }.frame(maxWidth: .infinity).padding(.vertical, 30)
                         }
@@ -74,7 +130,7 @@ struct DiscoverView: View {
                         if !pendingPages.isEmpty {
                             if let moreError { Text(moreError).font(.caption).foregroundStyle(.secondary) }
                             Button { Task { await loadMore() } } label: {
-                                HStack { if loadingMore { ProgressView() }; Text(moreError == nil ? "Ещё разделы" : "Повторить") }.frame(maxWidth: .infinity).padding(.vertical, 12)
+                                HStack { if loadingMore { Image(systemName: "sparkles").symbolEffect(.pulse) }; Text(moreError == nil ? "Ещё разделы" : "Повторить") }.frame(maxWidth: .infinity).padding(.vertical, 12)
                             }.disabled(loadingMore)
                         }
                     }
@@ -84,46 +140,14 @@ struct DiscoverView: View {
                     SearchButton()
                     if vk.connected { Button { login = true } label: { Image(systemName: "person.crop.circle.badge.checkmark") }.accessibilityLabel("Аккаунт ВК") }
                 }
-                .task(id: vk.connected) { if vk.connected && page.blocks.isEmpty && page.albums.isEmpty { await load() } }
+                .task(id: active && vk.connected) { if active && vk.connected { await overview.load(client: vk) } }
                 .refreshable { if vk.connected { await load() } }
         }.sheet(isPresented: $login) { VKLoginView() }
     }
-    private func load() async {
-        let token = UUID(); generation = token; loading = true; loadingMore = false; moreError = nil; seenPages = []; pendingPages = []; message = nil
-        defer { if generation == token { loading = false } }
-        do {
-            async let general = vk.catalog()
-            async let explore = vk.catalog("explore")
-            var results: [VKPage] = []
-            var failure: Error?
-            do { results.append(try await general) } catch { failure = error }
-            do { results.append(try await explore) } catch { failure = error }
-            if results.isEmpty { throw failure ?? VKFailure.format }
-            guard generation == token, !Task.isCancelled else { return }
-            var merged = VKPage()
-            for result in results {
-                // Overview owns metadata/previews only. Tracks enter the player store after opening a card.
-                merged.append(result)
-                if let continuation = result.continuation, !pendingPages.contains(continuation) { pendingPages.append(continuation) }
-            }
-            merged.continuation = nil
-            page = merged
-        } catch { if generation == token, !Task.isCancelled { message = error.localizedDescription } }
-    }
-    private func loadMore() async {
-        guard !loading, !loadingMore, let continuation = pendingPages.first else { return }
-        if seenPages.contains(continuation.key) { pendingPages.removeFirst(); return }
-        let token = generation; loadingMore = true; moreError = nil
-        defer { if generation == token { loadingMore = false } }
-        do {
-            let result = try await vk.continuePage(continuation)
-            guard generation == token, !Task.isCancelled else { return }
-            seenPages.insert(continuation.key); pendingPages.removeFirst()
-            if let next = result.continuation, !seenPages.contains(next.key), !pendingPages.contains(next) { pendingPages.append(next) }
-            page.append(result); page.continuation = nil
-        } catch { if generation == token, !Task.isCancelled { moreError = error.localizedDescription } }
-    }
+    private func load() async { await overview.load(client: vk, force: true) }
+    private func loadMore() async { await overview.more(client: vk) }
 }
+
 struct VKAlbumGrid: View {
     let albums: [VKAlbum]
     var body: some View {
@@ -133,6 +157,7 @@ struct VKAlbumGrid: View {
                     VStack(alignment: .leading, spacing: 9) {
                         GeometryReader { proxy in RemoteArtwork(url: album.artworkURL, size: proxy.size.width) }.aspectRatio(1, contentMode: .fit)
                         Text(album.title).font(.subheadline.weight(.medium)).foregroundStyle(.white).lineLimit(2)
+                        Text(album.kindLabel + (album.count.map { " · \($0) треков" } ?? "")).font(.caption2).foregroundStyle(.secondary)
                         if !album.artists.isEmpty { Text(album.artists.map(\.name).joined(separator: ", ")).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                     }
                 }.buttonStyle(.plain)
@@ -161,7 +186,7 @@ struct VKCatalogContent: View {
                 LazyVStack(spacing: 16) {
                     ForEach(Array(page.tracks.enumerated()), id: \.element.id) { index, track in
                         HStack(spacing: 10) {
-                            if ranked { Text(String(index + 1)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 20) }
+                            if ranked { Text(String(index + 1)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 34, alignment: .trailing).lineLimit(1).minimumScaleFactor(0.75) }
                             TrackRow(track: track, context: page.tracks)
                         }
                     }
@@ -182,7 +207,18 @@ struct VKCollectionView: View {
     @State private var loadGeneration = UUID()
     @State private var moreError: String?
     private var ranked: Bool { if case .chart = destination { return true }; return false }
+    private var skeletonKind: SkeletonKind {
+        if case .artist = destination { return artistTab == 1 ? .albums : .tracks }
+        if case .block(let block) = destination, !block.albums.isEmpty { return .albums }
+        return .tracks
+    }
     var body: some View {
+        Group {
+            if ranked { ChartView() }
+            else { collectionBody }
+        }
+    }
+    private var collectionBody: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 24) {
                 if case .artist = destination {
@@ -192,22 +228,22 @@ struct VKCollectionView: View {
                     let album = page.release ?? original
                     VStack(spacing: 16) {
                         RemoteArtwork(url: album.artworkURL, size: 220)
-                        if let year = album.year { Text(String(year)).font(.caption).foregroundStyle(.secondary) }
+                        Text(album.kindLabel + (album.year.map { " · \($0)" } ?? "")).font(.caption).foregroundStyle(.secondary)
                         ForEach(album.artists) { artist in NavigationLink(artist.name) { VKCollectionView(destination: .artist(artist)) } }
                         HStack {
-                            Button { if let first = page.tracks.first { store.play(first, in: page.tracks) } } label: { Label("Слушать", systemImage: "play.fill") }.buttonStyle(.borderedProminent).foregroundStyle(.black).disabled(page.tracks.isEmpty)
+                            Button { if let first = page.tracks.first(where: { !store.isUnavailable($0) }) { store.play(first, in: page.tracks) } } label: { Label("Слушать", systemImage: "play.fill") }.buttonStyle(.borderedProminent).foregroundStyle(.black).disabled(page.tracks.isEmpty)
                             Button { for track in page.tracks { store.download(track) } } label: { Image(systemName: "arrow.down.circle") }.buttonStyle(.bordered).disabled(page.tracks.isEmpty).accessibilityLabel("Скачать загруженные треки альбома")
                         }
                     }.frame(maxWidth: .infinity)
                 }
-                if loading && page.tracks.isEmpty && page.albums.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(20) }
+                if loading && page.tracks.isEmpty && page.albums.isEmpty { ContentSkeleton(kind: skeletonKind).transition(.opacity) }
                 if let message { VStack(spacing: 12) { Text(message).font(.subheadline).foregroundStyle(.secondary); Button("Повторить") { Task { await load() } } }.frame(maxWidth: .infinity) }
                 if case .artist = destination {
                     if artistTab == 0 { VKCatalogContent(page: VKPage(tracks: page.tracks)) }
-                    else { VKAlbumGrid(albums: page.albums) }
+                    else { VKAlbumGrid(albums: page.albums.filter { $0.isAlbum == true }) }
                 } else { VKCatalogContent(page: page, ranked: ranked) }
                 if !loading && message == nil && page.tracks.isEmpty && page.albums.isEmpty { ContentUnavailableView("Пока пусто", systemImage: "music.note") }
-                PaginationFooter(continuation: page.continuation, loading: loading, error: moreError) { await load(more: true) }
+                PaginationFooter(continuation: page.continuation, loading: loading, error: moreError, kind: skeletonKind) { await load(more: true) }
             }.padding(20)
         }.background(appBackground).navigationTitle(page.release?.title ?? destination.title).navigationBarTitleDisplayMode(.inline).toolbar { SearchButton() }.task(id: destination.id + ":" + String(artistTab)) { await load() }
     }
@@ -271,6 +307,7 @@ struct PaginationFooter: View {
     var continuation: VKContinuation?
     var loading: Bool
     var error: String?
+    var kind: SkeletonKind = .tracks
     var load: () async -> Void
     var body: some View {
         Group {
@@ -280,7 +317,7 @@ struct PaginationFooter: View {
                     Button("Повторить загрузку") { Task { await load() } }
                 }.frame(maxWidth: .infinity).padding(.vertical, 16)
             } else if let continuation {
-                ProgressView().frame(maxWidth: .infinity).frame(height: 56)
+                ContentSkeleton(kind: kind, compact: true).padding(.vertical, 12)
                     .task(id: continuation.key) { await load() }
             }
         }

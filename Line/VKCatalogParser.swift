@@ -35,7 +35,24 @@ enum VKCatalogParser {
         guard !owner.isEmpty, !id.isEmpty, !title.isEmpty else { return nil }
         return VKAlbum(ownerID: owner, playlistID: id, title: title, accessKey: raw["access_key"] as? String,
                        artworkURL: image(raw["photo"] ?? raw["thumb"]), year: raw["year"] as? Int, count: raw["count"] as? Int,
-                       isAlbum: raw["type"].map { text($0) == "1" || text($0) == "album" }, artists: records(raw["main_artists"]).compactMap(artist))
+                       isAlbum: collectionType(raw), artists: records(raw["main_artists"]).compactMap(artist))
+    }
+    static func collectionType(_ raw: [String: Any]) -> Bool? {
+        if let value = raw["is_album"] as? Bool { return value }
+        switch text(raw["type"]).lowercased() {
+        case "1", "album", "single", "ep": return true
+        case "0", "playlist": return false
+        default: return nil
+        }
+    }
+    static func lyrics(_ response: Any) -> String? {
+        guard let raw = response as? [String: Any] else { return nil }
+        let content = raw["lyrics"] as? [String: Any] ?? raw
+        let text: String
+        if let plain = content["text"] as? String { text = plain }
+        else { text = records(content["timestamps"]).compactMap { $0["line"] as? String }.joined(separator: "\n") }
+        let value = clean(text.replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: [.regularExpression, .caseInsensitive])).trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
     }
     static func track(_ raw: [String: Any]) -> Track? {
         let owner = text(raw["owner_id"]), audioID = text(raw["id"]), title = clean(raw["title"])
@@ -45,7 +62,11 @@ enum VKCatalogParser {
         return Track(title: title, artist: clean(raw["artist"]), filename: "", duration: (raw["duration"] as? NSNumber)?.doubleValue ?? 0,
                      sourceURL: image(raw["url"]), vkID: "\(owner)_\(audioID)", accessKey: raw["access_key"] as? String,
                      artworkURL: image(raw["thumb"]) ?? album?.artworkURL, album: album, artists: artists,
-                     subtitle: raw["subtitle"] as? String, trackNumber: raw["track_number"] as? Int)
+                     subtitle: raw["subtitle"] as? String, trackNumber: raw["track_number"] as? Int,
+                     genreID: raw["genre_id"] as? Int,
+                     genreName: (raw["genre_id"] as? Int).flatMap(MusicGenres.name) ?? ((raw["genre"] as? [String: Any])?["name"] as? String) ?? raw["genre"] as? String,
+                     lyricsID: (raw["lyrics_id"] as? NSNumber)?.int64Value ?? ((raw["lyrics"] as? [String: Any])?["id"] as? NSNumber)?.int64Value,
+                     hasLyrics: raw["has_lyrics"] as? Bool ?? raw["is_lyrics"] as? Bool)
     }
     static func tracks(_ response: Any) -> [Track] {
         if let list = response as? [[String: Any]] { return list.compactMap(track) }

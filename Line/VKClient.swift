@@ -16,13 +16,16 @@ struct VKCredentials: Codable {
     private var credentials: VKCredentials?
     private var refreshTask: Task<VKCredentials, Error>?
     private let session: URLSession
+    let overview = OverviewState()
+    let chartCache = ChartCache()
+    var lyricsCache: [String: String] = [:]
     var albumDetailsCache: [String: VKAlbum] = [:]
     private var nextRequestDate = Date.distantPast
     private let service = "com.varsimple.Line.vk"
     let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
     var userID: String { credentials?.userID ?? "" }
     // Deliberately excludes all library, playlist and like mutations.
-    private let readMethods: Set<String> = ["audio.search", "audio.getById", "audio.get", "audio.getPlaylistById", "audio.getStreamMixAudios", "catalog.getAudio", "catalog.getAudioSearch", "catalog.getAudioArtist", "catalog.getSection"]
+    private let readMethods: Set<String> = ["audio.getLyrics", "audio.searchAlbums", "audio.searchPlaylists", "audio.getRecommendations", "audio.search", "audio.getById", "audio.get", "audio.getPlaylistById", "audio.getStreamMixAudios", "catalog.getAudio", "catalog.getAudioSearch", "catalog.getAudioArtist", "catalog.getSection"]
     init() {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 20
@@ -127,6 +130,7 @@ struct VKCredentials: Codable {
                     if attempt == 0 { auth = try await refresh(); continue }
                     connected = false; throw VKFailure.login
                 }
+                if method == "audio.getById", [15, 200, 201, 202, 203].contains(code) { throw VKFailure.trackUnavailable }
                 // Do not surface raw responses: they can contain credentials and request parameters.
                 throw VKFailure.unavailable(code == 6 || code == 9 ? "ВК ограничил частоту запросов. Попробуй позже." : "ВК не предоставил данные (код \(code))")
             }

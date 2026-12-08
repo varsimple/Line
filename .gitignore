@@ -36,3 +36,11 @@ vk-checks.json
 
 connection.json
 device-probe-*.json
+
+# Playback, discovery and listening data generated on a device
+playback-checks.json
+music-features-checks.json
+search-refresh-checks.json
+listening.json
+discovery-history.json
+unavailable.json

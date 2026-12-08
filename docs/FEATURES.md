@@ -66,3 +66,18 @@ The companion checks that the configured iPhone is connected over the local netw
 | Free profile expiration | Expiration is displayed; automatic behavior at expiration needs a real lifecycle test |
 
 Other known gaps: queue/position restoration, audio export with embedded metadata, broader catalog-format coverage, and interface localization beyond Russian.
+
+
+## December 2026 playback and discovery update
+
+- Shuffle uses a bag without replacement, with full cycles only when Repeat is enabled.
+- Confirmed unavailable VK streams are skipped automatically and displayed in gray indefinitely. Tapping retries them and successful playback clears the mark; transient network failures do not mark them unavailable.
+- Wave and track-based discovery fetch batches, use seeded recommendations where available, and exclude recent recording/title duplicates across different VK owners.
+- Overview keeps account-scoped metadata on disk, preserves navigation/scroll state between tabs, merges refreshed blocks in place and shows a shimmer skeleton for initial loading.
+- Music includes a profile screen with local listening time, qualified plays, top tracks/artists and a weekly chart.
+- Search includes genre collection shortcuts (including Phonk), independent user-playlist search and pagination for results and playlist contents.
+
+Genre matching depends on collection names and curation. Statistics start with this update; there is no historical VK listening import.
+
+
+Search refinements include VK popularity order, distinct release/playlist requests, a searchable multi-genre filter with frequent choices, context-specific skeletons, cached chart results with room for three-digit ranks, and bottom tabs that return to their roots. Detailed listening views add period selection, tappable vertical bars and metadata-based genre rankings. Available lyrics can be opened from the player. Liked tracks in Overview lists show a small heart beside their menu.

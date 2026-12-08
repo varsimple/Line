@@ -80,3 +80,56 @@ Use your actual app bundle identifier if changed. The report is written inside t
 ## Verified versus pending
 
 See the [feature status table](FEATURES.md#verification-and-remaining-work). A successful build establishes compilation, not complete audio-route, background-download or provisioning-lifecycle coverage.
+
+## Playback performance regression (device required)
+
+- Play music while repeatedly searching, paginating and switching screens. In Instruments, verify that playback ticks update only progress views, and thumbnail decoding runs outside the main thread.
+- Run a track mix and personal wave, skip rapidly, then start a different queue while recommendations are loading. No old wave tracks should enter the new queue. Only two upcoming media items should remain buffered; wave history is limited to twenty previous tracks.
+- Scroll results repeatedly with downloaded artwork. The decoded image cache is limited to 32 MiB; thumbnail HTTP cache to 4 MiB memory / 64 MiB disk. Catalog metadata keeps the active queue, latest result batch and up to 400 recent entries.
+- Throttle the connection and seek beyond the buffered range. Check the light buffer segment and loading label in the full player, then check the mini-player buffer segment. Prebuffering is best effort and depends on AVFoundation and the media server.
+- Run companion renewal twice: unchanged/short-lived/missing embedded profiles must produce an error, never a successful renewal. Verify that only exact team/bundle/device development profiles are temporarily removed and restored after a failure. The Apple service may return an unchanged profile even after a clean build; use the Xcode account UI to diagnose this case.
+
+Compilation and pure checks do not establish device frame times, memory usage, or successful Apple profile renewal.
+
+## Buffered-item ownership regression
+
+A DEBUG device launch with `--verify-playback` runs forty silent handoffs, alternating immediate skips with warmed players, and repeats consumption of each prepared resource. Each handoff must create a distinct `AVPlayerItem`; an item previously attached to a warm player must never be attached to the playback player. Detaching an item does not synchronously release AVFoundation's internal ownership. The report is `Documents/playback-checks.json`; require `finished: true`, `switches: 40` and no error. This checks local media ownership and preroll races, not network throughput or VK availability.
+
+## Shuffle, discovery, failure handling and overview policies
+
+```sh
+swiftc Line/Models.swift Tests/PlaybackPolicyChecks.swift -o /tmp/line-playback-policy-checks
+/tmp/line-playback-policy-checks
+swiftc Line/Models.swift Line/PlaybackFailurePolicy.swift Tests/PlaybackFailureChecks.swift -o /tmp/line-failure-checks
+/tmp/line-failure-checks
+```
+
+The first suite covers complete 1,000-item shuffle cycles, repeat boundaries, queue appends/removals, exclusion of unavailable tracks, recording deduplication across VK owners, a bounded 500-record discovery history, listening totals and stable in-place overview refreshes. The second distinguishes unsupported/denied media from transient network and server failures, including nested AVFoundation errors.
+
+A DEBUG device launch with `--verify-music-features` writes `Documents/music-features-checks.json`. It reads genre/user-playlist search, a second playlist page, playlist contents, two mix batches and seeded recommendations. No VK library mutations are made. A live check on December 8, 2026 returned 30 playlists from 27 owners, 30 new results on the next page, a 41-track playlist and 30 distinct seeded recommendations. Actual response sizes can be smaller than requested (the mix returned three tracks per batch).
+
+Overview metadata persists in an account-scoped cache and refreshes after 15 minutes or pull-to-refresh; old content remains while fetching. Signed audio URLs are stripped before persistence. A first load uses an animated skeleton that respects Reduce Motion. Tab views retain navigation and scroll state.
+
+Genre discovery searches user/editorial collections by genre name, then takes previews from the first two collections. This is not a guaranteed server-side genre tag filter. Playlist search has an independent offset cursor; changing result categories cancels stale work. A confirmed unavailable stream is skipped automatically and marked gray indefinitely (an already downloaded usable copy remains playable). Tapping its row explicitly retries playback. A ready-to-play item clears the persisted mark; a failed retry leaves it gray. Offline, rate-limit and login errors do not disable recordings. Automatic skips stop after ten consecutive media failures.
+
+Listening statistics begin with this version, use actual playback time (not seek position), count a play at 30 seconds or half of a short recording, and persist periodically/on pause/background. Previous listening cannot be reconstructed. Statistics and discovery history remain on the device.
+
+
+## Search, chart and detailed listening updates
+
+```sh
+swiftc Line/Models.swift Line/VKCatalogParser.swift Tests/SearchStatisticsChecks.swift -o /tmp/line-search-statistics-checks
+/tmp/line-search-statistics-checks
+```
+
+Checks cover release/playlist classification, genre and lyrics metadata, legacy listening-data migration, day/range totals, genre aggregates, chart change detection, stripping signed URLs from chart persistence, genre continuation encoding and the five most frequently applied genre choices. A DEBUG launch with `--verify-search-refresh` verifies real search, release pagination, playlist separation, lyrics availability and chart size without writing to VK.
+
+The December 8 live check returned 30 releases and another 30 on page two, 30 playlists with no overlap with those releases, 100 server-ranked tracks, 100 chart entries, genre metadata on 30 search tracks and a successfully loaded lyric text. Counts depend on VK. The diagnostics record only availability/counts, never lyric text, credentials or signed audio links.
+
+Search uses VK popularity order (`audio.search sort=2`) without replacing failures with differently ordered catalogue results. Albums and playlists use independent endpoints/cursors. Genre choices are a filter of the existing search; the tracks tab contains only tracks, release and playlist tabs contain only their respective collections. Genre selection supports multiple choices, custom names and a persistent top five based on confirmed filter applications, excluding cancelled drafts.
+
+Charts are cached per VK account for fifteen minutes, restored before refresh and retained while loading. Pull-to-refresh forces a server check. Only meaningful track/order changes replace the displayed chart. Verify rank 100 fits at the normal text size. Repeated taps on each bottom tab return to that tab's root, including from nested search/collection/profile screens; cached feed/chart data remains intact.
+
+Listening stats support seven days, thirty days and a custom date interval. Tap a vertical bar to show listening time for that day/bucket. Longer intervals aggregate weeks/months. Legacy versions recorded daily time but only lifetime song/artist totals: a subset of those old days cannot have reconstructed track/play details and is labeled accordingly. Genre rankings use only VK metadata. Lyrics support both the current `audio_id`/timestamp format and legacy `lyrics_id`/plain text; availability is checked in the background, and the player icon is shown only after a nonempty lyric response is confirmed.
+
+Overview destinations (including search, chart and collections) show a small filled heart beside a track's action menu when it is in local Favorites. Toggle a like and verify the indicator updates immediately without refetching.

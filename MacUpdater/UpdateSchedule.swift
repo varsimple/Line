@@ -2,6 +2,10 @@ import Foundation
 
 struct UpdateSchedule: Codable {
     static let interval: TimeInterval = 3 * 24 * 60 * 60
+    static func profileWasRenewed(expiration: Date?, previous: Date?, now: Date) -> Bool {
+        guard let expiration, expiration > now.addingTimeInterval(interval + 12 * 60 * 60) else { return false }
+        return previous.map { expiration > $0 } ?? true
+    }
     var enabled = true
     var nextUpdate: Date
     var lastSuccess: Date?

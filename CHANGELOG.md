@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.0.2 — 2026-12-08
+
+### Playback and performance
+
+- Isolated playback position, duration and buffer updates from the shared library state, avoiding list redraws on every playback tick.
+- Added constant-time track lookup, batched catalog registration and bounded recent catalog/discovery history.
+- Added background thumbnail decoding and bounded memory/disk artwork caches.
+- Prepared the next two queue items ahead of playback; cancelled obsolete preparation when queues change.
+- Fixed the wave-skip crash caused by attaching a prebuffered AVPlayerItem to a second player. Each playback item now has independent ownership while reusing the prepared asset.
+- Added loaded-range indicators in the full and mini players, plus a loading state in the full player.
+- Replaced random-with-replacement shuffle with shuffled cycles; Repeat starts a new cycle without immediately repeating the last track.
+- Improved rapid next/previous navigation and cancellation of stale playback requests.
+- Skipped confirmed unavailable media automatically. Persisted gray rows remain manually retryable; successful playback clears the mark, while network/authentication errors do not disable tracks.
+
+### Discovery, search and navigation
+
+- Fetched wave recommendations in batches, used seed-based recommendations for Similar and filtered recent recording duplicates across different VK owners.
+- Persisted account-scoped Overview and chart metadata, retained cached results while refreshing and updated changed content in place.
+- Added context-specific shimmer skeletons for track rows, artists, release grids and Overview; respected Reduce Motion.
+- Preserved VK popularity order for track search and removed the differently ordered catalog fallback.
+- Separated album/release search from user-playlist search, with independent continuation cursors and collection-type labels.
+- Added a searchable multi-genre filter, a broad genre/subgenre catalog, custom genre names and up to five frequently applied genre choices.
+- Kept genre tracks exclusively in the Tracks category; releases and playlists appear only in their respective categories.
+- Made each bottom tab return to its root, including from nested screens, without discarding feed/chart caches.
+- Fixed three-digit chart rank layout and added small Favorites indicators beside track menus in Overview destinations.
+
+### Listening profile and lyrics
+
+- Added a profile button in Music with persisted listening time, qualified plays and track/artist rankings.
+- Added week, month and custom date ranges, per-day listening details and tappable vertical chart bars showing exact time.
+- Added favorite genres from available VK metadata and background metadata enrichment for saved VK tracks.
+- Added a centered, icon-only lyrics button below Play/Pause and a lyrics sheet supporting current audio-ID/timestamp responses and legacy lyrics-ID/plain-text responses, with a bounded session cache. The button appears only after text availability is confirmed in the background.
+- Preserved older listening totals and explained when detailed historical period data is unavailable.
+
+### Mac companion and verification
+
+- Used a fresh build directory for renewal, temporarily excluded exact matching cached development profiles and verified the signed app before Wi-Fi installation.
+- Required a sufficiently long, extended embedded profile expiration before recording renewal success; restored cached profiles after build failures.
+- Added shuffle, recording-history, playback-failure, chart-cache, genre-preference, parser and listening-range regression checks, plus device diagnostics for item ownership and live VK features.
+- Verified builds and Wi-Fi installation on the paired iPhone, exercised navigation/search/playback through Device Hub and confirmed live release/playlist separation, lyrics availability and a 100-track chart.
+
+Genre discovery depends on VK collection curation and metadata. Earlier listening history cannot be reconstructed. HLS/background recovery and long-duration device behavior still require broader testing.
+
 ## Initial public snapshot — 2026-12-06
 
 - Native SwiftUI music player with a local library, Favorites and editable playlists.

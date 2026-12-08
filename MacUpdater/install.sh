@@ -47,7 +47,7 @@ xcrun swiftc -O -framework AppKit "$project_root/MacUpdater/UpdateSchedule.swift
 import json, plistlib, sys, os
 root, app, support, agent = sys.argv[1:]
 with open(app+'/Contents/Info.plist','wb') as f:
- plistlib.dump({'CFBundleExecutable':'LineUpdater','CFBundleIdentifier':'com.varsimple.LineUpdater','CFBundleName':'Line Updater','CFBundleDisplayName':'Line Updater','CFBundlePackageType':'APPL','CFBundleShortVersionString':'1.0','CFBundleVersion':'1','LSUIElement':True,'LSMinimumSystemVersion':'13.0','NSHighResolutionCapable':True},f)
+ plistlib.dump({'CFBundleExecutable':'LineUpdater','CFBundleIdentifier':'com.varsimple.LineUpdater','CFBundleName':'Line Updater','CFBundleDisplayName':'Line Updater','CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.0.2','CFBundleVersion':'2','LSUIElement':True,'LSMinimumSystemVersion':'13.0','NSHighResolutionCapable':True},f)
 with open(agent,'wb') as f:
  plistlib.dump({'Label':'com.varsimple.LineUpdater','ProgramArguments':[app+'/Contents/MacOS/LineUpdater'],'RunAtLoad':True,'KeepAlive':{'SuccessfulExit':False},'ThrottleInterval':30,'StandardOutPath':os.path.expanduser('~/Library/Logs/LineUpdater/agent.log'),'StandardErrorPath':os.path.expanduser('~/Library/Logs/LineUpdater/agent.log')},f)
 os.chmod(agent,0o644)

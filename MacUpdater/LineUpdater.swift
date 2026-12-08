@@ -171,6 +171,7 @@ final class LineUpdater: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let configuration else { schedule.failed(at: Date(), message: "Не найдены настройки проекта"); persist(); refresh(); return }
         running = true; stage = "Проверяю подключение iPhone…"; refresh()
         let support = self.support, logURL = self.logURL
+        let previousExpiration = schedule.profileExpiration
         let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Обновление Line на iPhone")
         DispatchQueue.global(qos: .utility).async {
             var expiration: Date?
@@ -183,7 +184,15 @@ final class LineUpdater: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let project = URL(fileURLWithPath: configuration.projectRoot).appendingPathComponent("Line.xcodeproj")
                 guard FileManager.default.fileExists(atPath: project.path) else { throw UpdateFailure(message: "Не найдена папка проекта Line") }
                 self.setStage("Собираю и подписываю…")
-                let build = support.appendingPathComponent("Build")
+                // Do not reuse a signed build or an old matching provisioning profile.
+                let build = support.appendingPathComponent("Build-" + UUID().uuidString)
+                defer { try? self.fileManager.removeItem(at: build) }
+                let profiles = try self.temporarilyRemoveProfiles(configuration)
+                defer {
+                    for (original, backup) in profiles {
+                        if !self.fileManager.fileExists(atPath: original.path) { try? backup.write(to: original, options: .atomic) }
+                    }
+                }
                 _ = try self.run("/usr/bin/xcrun", ["xcodebuild", "-project", project.path, "-scheme", "Line", "-configuration", "Debug", "-destination", "id=" + configuration.deviceUDID, "-derivedDataPath", build.path, "DEVELOPMENT_TEAM=" + configuration.teamID, "CODE_SIGN_STYLE=Automatic", "PRODUCT_BUNDLE_IDENTIFIER=" + configuration.bundleID, "-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration", "build"], log: logURL, timeout: 900)
                 let app = build.appendingPathComponent("Build/Products/Debug-iphoneos/Line.app")
                 let profile = app.appendingPathComponent("embedded.mobileprovision")
@@ -191,6 +200,10 @@ final class LineUpdater: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     let result = try self.run("/usr/bin/security", ["cms", "-D", "-i", profile.path], log: nil, timeout: 15)
                     if let plist = try? PropertyListSerialization.propertyList(from: result.data, format: nil) as? [String: Any] { expiration = plist["ExpirationDate"] as? Date }
                 }
+                guard UpdateSchedule.profileWasRenewed(expiration: expiration, previous: previousExpiration, now: Date()) else {
+                    throw UpdateFailure(message: "Apple не выдала профиль с достаточным сроком действия. Открой Xcode → Settings → Accounts и проверь учётную запись. Старый профиль не считается продлением.")
+                }
+                _ = try self.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path], log: logURL, timeout: 30)
                 self.setStage("Устанавливаю по Wi‑Fi…")
                 _ = try self.run("/usr/bin/xcrun", ["devicectl", "device", "install", "app", "--device", configuration.deviceUDID, app.path], log: logURL, timeout: 180)
                 let profileExpiration = expiration
@@ -206,6 +219,32 @@ final class LineUpdater: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.persist(); self.refresh(); ProcessInfo.processInfo.endActivity(activity)
                 }
             }
+        }
+    }
+    private func temporarilyRemoveProfiles(_ configuration: UpdaterConfiguration) throws -> [(URL, Data)] {
+        let home = fileManager.homeDirectoryForCurrentUser
+        let directories = ["Library/MobileDevice/Provisioning Profiles", "Library/Developer/Xcode/UserData/Provisioning Profiles"]
+        var removed: [(URL, Data)] = []
+        do {
+            for directory in directories {
+                let folder = home.appendingPathComponent(directory)
+                for url in (try? fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] where url.pathExtension == "mobileprovision" {
+                    guard let result = try? run("/usr/bin/security", ["cms", "-D", "-i", url.path], log: nil, timeout: 15),
+                          let plist = try PropertyListSerialization.propertyList(from: result.data, format: nil) as? [String: Any],
+                          let teams = plist["TeamIdentifier"] as? [String], teams.contains(configuration.teamID),
+                          let devices = plist["ProvisionedDevices"] as? [String], devices.contains(configuration.deviceUDID),
+                          let entitlements = plist["Entitlements"] as? [String: Any],
+                          entitlements["get-task-allow"] as? Bool == true,
+                          let appID = entitlements["application-identifier"] as? String,
+                          appID == configuration.teamID + "." + configuration.bundleID else { continue }
+                    let data = try Data(contentsOf: url)
+                    try fileManager.removeItem(at: url); removed.append((url, data))
+                }
+            }
+            return removed
+        } catch {
+            for (url, data) in removed { try? data.write(to: url, options: .atomic) }
+            throw error
         }
     }
     private func run(_ executable: String, _ arguments: [String], log: URL?, timeout: TimeInterval) throws -> ProcessResult {

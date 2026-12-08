@@ -3,6 +3,11 @@ import Foundation
 @main struct UpdateScheduleChecks {
     static func main() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let oldExpiry = now.addingTimeInterval(6 * 86400)
+        precondition(!UpdateSchedule.profileWasRenewed(expiration: nil, previous: nil, now: now))
+        precondition(!UpdateSchedule.profileWasRenewed(expiration: now.addingTimeInterval(86400), previous: nil, now: now))
+        precondition(!UpdateSchedule.profileWasRenewed(expiration: oldExpiry, previous: oldExpiry, now: now))
+        precondition(UpdateSchedule.profileWasRenewed(expiration: now.addingTimeInterval(7 * 86400), previous: oldExpiry, now: now))
         var schedule = UpdateSchedule(now: now)
         precondition(!schedule.isDue(at: now))
         precondition(schedule.isDue(at: now.addingTimeInterval(UpdateSchedule.interval)))

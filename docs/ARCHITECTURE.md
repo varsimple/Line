@@ -14,7 +14,13 @@
 | `SearchView.swift` | Independent search page, request lifecycle and search pagination |
 | `MusicStore+VK.swift` | Catalog registration, local artwork and mix queue integration |
 | `HLSDownloads.swift` | Background HLS session, download callbacks and app delegate integration |
-| `PlaybackSeekBar.swift` | Tap/drag seeking and accessibility adjustments |
+| `PlaybackSeekBar.swift` | Isolated progress/buffering state, tap/drag seeking and accessibility adjustments |
+| `PlaybackFailurePolicy.swift` | Unsupported media classification separated from transient network errors |
+| `MusicFeatures.swift` | Listening persistence, account-scoped Overview cache and contextual shimmer skeletons |
+| `ChartView.swift` | Account-scoped chart cache, change detection and ranked chart presentation |
+| `GenrePicker.swift` | Multi-genre selection, custom names and frequently applied choices |
+| `ListeningProfileView.swift` | Listening periods, interactive charts and track/artist/genre rankings |
+| `LyricsView.swift` | On-demand lyrics presentation |
 | `TrackReordering.swift` | Native menu presentation, separate long-press gesture and row movement |
 | `VKIntegrationChecks.swift` | DEBUG-only, read-only live diagnostic runner |
 | `MacUpdater/` | Menu-bar companion, persistent schedule and installation script |
@@ -59,11 +65,13 @@ The web integration is not a stable public API contract. Parsers and request ada
 
 ## Pagination
 
-VKContinuation describes three paging mechanisms:
+VKContinuation describes paging mechanisms:
 
 - Catalog sections: section ID plus `start_from` cursor.
 - Track/performer search: query or artist plus numeric offset.
 - Album contents: album identity plus numeric offset.
+- Release/user-playlist search: separate numeric offsets and result types.
+- Genre filters: bounded round-robin work over selected genres, preserving per-genre collection offsets.
 
 Collection and search pages request continuation when the footer appears. They track successfully consumed keys, reject stale generations, deduplicate music identities, and stop repeated cursors. A failed page keeps existing results and offers retry. Overview keeps separate continuation work for its catalog sources and advances only on More Sections.
 
@@ -73,10 +81,18 @@ MusicStore owns AVPlayer, the current track and queue. Remote playback resolves 
 
 A like is saved before the transfer starts, so a failed transfer does not lose the favorite. A queue limits concurrent direct/HLS work to two transfers. Direct files are validated as audio before being marked downloaded. HLS delegates persist completed asset locations. Local artwork is fetched separately and can be retried later.
 
-A mix keeps a seed identity and generation. New tracks are fetched ahead of the queue end, with duplicate IDs filtered. A failed or exhausted response pauses automatic refills rather than repeatedly issuing requests every playback tick.
+A mix keeps a seed identity and generation. Recommendations arrive in batches and are filtered against a bounded recent ID/recording history. Seed recommendations are preferred for Similar, with mix batches as a fallback. A failed or exhausted response pauses automatic refills rather than repeatedly issuing requests every playback tick.
+
+A shuffled bag draws each queued UUID once per cycle; appends do not reinsert consumed tracks. The next two eligible items are prepared ahead. A prepared asset can be reused, but an AVPlayerItem is never transferred to another AVPlayer: AVFoundation may retain its ownership asynchronously after detachment. Progress and loaded-range updates publish through a separate object so periodic ticks do not invalidate track lists.
+
+Confirmed unavailable streams are persisted as gray rows and skipped by automatic selection. An explicit row tap can retry them. Only successful readiness clears the persisted mark; transient network/authentication errors are not treated as unavailable media.
+
+Listening time comes from monotonic elapsed time while AVPlayer is playing, rather than seek position. Totals publish at a reduced rate and persist through a serial writer. Daily track/genre details enable period reports; older aggregates are preserved without inventing missing historical detail. For a current track advertising lyrics, availability is checked asynchronously and the button appears only after nonempty text is confirmed. Text is reused through a bounded session cache.
 
 ## Mac companion
 
 The companion reads configuration outside the checkout, actively probes the configured physical device with `devicectl device info details`, validates device identity and a connected `localNetwork` transport through `DeviceConnection.swift`, and runs tools with structured Process arguments. Xcode signs using the selected development team, and devicectl installs the built app. No shell is used to interpolate build parameters in the running companion.
+
+Renewal uses a fresh build directory, temporarily excludes matching cached development profiles, verifies the signed app and requires a sufficiently long expiration later than the previous successful profile. Matching cached profiles are restored after the attempt.
 
 Schedule and status are persisted separately from the project. A launchd user agent starts the app at login and restarts it after an unsuccessful exit. This is a local rebuild/reinstall helper, not a server or a remote code-update service.

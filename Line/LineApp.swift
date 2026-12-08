@@ -3,18 +3,63 @@ import AVFoundation
 import MediaPlayer
 import UniformTypeIdentifiers
 
+// A preroll is legal only after AVPlayer has become ready.
+@MainActor final class BufferedTrack {
+    let player: AVPlayer
+    private let asset: AVAsset
+    private var observation: NSKeyValueObservation?
+    init(item: AVPlayerItem) {
+        asset = item.asset
+        player = AVPlayer(playerItem: item)
+        player.isMuted = true
+        observation = player.observe(\.status, options: [.initial, .new]) { [weak self] player, _ in
+            guard player.status == .readyToPlay else { return }
+            Task { @MainActor in
+                guard let self, self.player.currentItem != nil else { return }
+                self.observation = nil
+                self.player.preroll(atRate: 1) { _ in }
+            }
+        }
+    }
+    // Detaching an item is asynchronous inside AVFoundation. Never attach that
+    // same item to another player, even after replaceCurrentItem(with: nil).
+    func makePlaybackItem() -> AVPlayerItem {
+        observation = nil
+        player.cancelPendingPrerolls()
+        player.replaceCurrentItem(with: nil)
+        return AVPlayerItem(asset: asset)
+    }
+}
+
 @MainActor final class MusicStore: ObservableObject {
-    @Published var library = Library()
+    @Published var library = Library() { didSet { localTrackIndex = Dictionary(library.tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last }) } }
+    private var localTrackIndex: [UUID: Track] = [:]
+    private var catalogIndex: [UUID: Track] = [:]
     @Published var current: Track?
     @Published var playing = false
-    @Published var position = 0.0
-    @Published var duration = 0.0
-    @Published var shuffle = false
+    let progress = PlaybackProgress()
+    var position: Double { get { progress.position } set { progress.position = newValue } }
+    var duration: Double { get { progress.duration } set { progress.duration = newValue } }
+    @Published var shuffle = false { didSet { if shuffle { shuffleCycle.reset(queue, current: current?.id) }; prefetchUpcoming() } }
+    var shuffleCycle = ShuffleCycle()
+    var playbackHistory: [UUID] = []
+    @Published var unavailable: Set<String> = []
+    var waveHistory = DiscoveryHistory()
+    var waveOffset = 0
+    var waveAppend = false
+    var automaticFailures = 0
+    let statistics = ListeningStatistics()
+    private var listeningTick = ProcessInfo.processInfo.systemUptime
+    private var sessionSeconds = 0.0
+    private var sessionQualified = false
     @Published var repeatAll = false
     @Published var error: String?
     @Published var importing = false
-    @Published var queue: [UUID] = []
-    @Published var catalogTracks: [Track] = []
+    @Published var queue: [UUID] = [] { didSet { shuffleCycle.update(queue) } }
+    var catalogTracks: [Track] = [] { didSet { catalogIndex = Dictionary(catalogTracks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last }) } }
+    var prefetchTask: Task<Void, Never>?
+    var prepared: [UUID: (Track, BufferedTrack)] = [:]
+    var waveFillTask: Task<Void, Never>?
     @Published var resolvingTrackID: UUID?
     @Published var waveTitle: String?
     @Published var startingWave = false
@@ -24,11 +69,14 @@ import UniformTypeIdentifiers
     var waveGeneration = UUID()
     var loadingWave = false
     var playbackTask: Task<Void, Never>?
+    var metadataTask: Task<Void, Never>?
+    var lyricsTask: Task<Void, Never>?
+    @Published private(set) var lyricsAvailableTrackID: UUID?
+    var playbackGeneration = UUID()
     var waveTask: Task<Void, Never>?
     var advancePending = false
     var wavePausedForError = false
-    var allTracks: [Track] { library.tracks + catalogTracks.filter { remote in !library.tracks.contains { $0.id == remote.id } } }
-    func knownTrack(_ id: UUID) -> Track? { allTracks.first { $0.id == id } }
+    func knownTrack(_ id: UUID) -> Track? { localTrackIndex[id] ?? catalogIndex[id] }
     func localURL(_ track: Track) -> URL? {
         if let path = track.localAssetPath {
             let url = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(path)
@@ -51,6 +99,7 @@ import UniformTypeIdentifiers
     private let player = AVPlayer()
     private var observer: Any?
     private var itemObservation: NSKeyValueObservation?
+    private var playbackObservation: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     private var routeObserver: NSObjectProtocol?
@@ -58,13 +107,34 @@ import UniformTypeIdentifiers
     private var indexURL: URL { root.appendingPathComponent("library.json") }
     init() {
         if let data = try? Data(contentsOf: indexURL), let saved = try? JSONDecoder().decode(Library.self, from: data) { library = saved }
+        localTrackIndex = Dictionary(library.tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        if let data = try? Data(contentsOf: root.appendingPathComponent("discovery-history.json")), let history = try? JSONDecoder().decode(DiscoveryHistory.self, from: data) { waveHistory = history }
+        if let data = try? Data(contentsOf: root.appendingPathComponent("unavailable.json")), let entries = try? JSONDecoder().decode([String: Date].self, from: data) {
+            unavailable = Set(entries.keys)
+        }
         do { try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default) } catch { self.error = error.localizedDescription }
         observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
             Task { @MainActor in
                 guard let self else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                let elapsed = now - self.listeningTick; self.listeningTick = now
+                if self.player.timeControlStatus == .playing, let track = self.current, elapsed > 0, elapsed <= 3 {
+                    self.automaticFailures = 0
+                    self.sessionSeconds += elapsed
+                    let qualified = !self.sessionQualified && self.sessionSeconds >= min(30, max(track.duration * 0.5, 1))
+                    if qualified { self.sessionQualified = true }
+                    self.statistics.record(track, seconds: elapsed, qualified: qualified)
+                }
                 self.position = time.seconds.isFinite ? time.seconds : 0
+                let ranges = self.player.currentItem?.loadedTimeRanges.compactMap { $0.timeRangeValue } ?? []
+                self.progress.buffered = ranges.filter { $0.start.seconds <= self.position + 0.5 }.map { CMTimeRangeGetEnd($0).seconds }.filter(\.isFinite).max() ?? 0
+                self.progress.buffering = self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
                 if self.waveTitle != nil, self.duration - self.position < 18 { self.fillWave() }
             }
+        }
+        playbackObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
+            let waiting = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            Task { @MainActor in self?.progress.buffering = waiting }
         }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
             Task { @MainActor in
@@ -123,61 +193,161 @@ import UniformTypeIdentifiers
             }
         }
     }
-    func play(_ track: Track, in tracks: [Track]? = nil) {
+    func isUnavailable(_ track: Track) -> Bool { unavailable.contains(track.playbackKey) && localURL(knownTrack(track.id) ?? track) == nil }
+    func markUnavailable(_ track: Track) {
+        unavailable.insert(track.playbackKey)
+        var entries = (try? Data(contentsOf: root.appendingPathComponent("unavailable.json"))).flatMap { try? JSONDecoder().decode([String: Date].self, from: $0) } ?? [:]
+        entries[track.playbackKey] = Date()
+        if let data = try? JSONEncoder().encode(entries) { try? data.write(to: root.appendingPathComponent("unavailable.json"), options: .atomic) }
+    }
+    func clearUnavailable(_ track: Track) {
+        guard unavailable.remove(track.playbackKey) != nil else { return }
+        var entries = (try? Data(contentsOf: root.appendingPathComponent("unavailable.json"))).flatMap { try? JSONDecoder().decode([String: Date].self, from: $0) } ?? [:]
+        entries.removeValue(forKey: track.playbackKey)
+        if let data = try? JSONEncoder().encode(entries) { try? data.write(to: root.appendingPathComponent("unavailable.json"), options: .atomic) }
+    }
+    func prepareLyrics(_ track: Track, generation: UUID) {
+        lyricsTask?.cancel(); lyricsAvailableTrackID = nil
+        guard track.offersLyrics, let vk else { return }
+        lyricsTask = Task { [weak self] in
+            guard let text = try? await vk.lyrics(track), !text.isEmpty, !Task.isCancelled,
+                  let self, self.playbackGeneration == generation, self.current?.id == track.id else { return }
+            self.lyricsAvailableTrackID = track.id
+        }
+    }
+    func playbackFailed(_ track: Track, error: Error, httpStatus: Int? = nil) {
+        let permanent = PlaybackFailurePolicy.unavailable(error, httpStatus: httpStatus)
+        guard permanent else { pause(); self.error = error.localizedDescription; return }
+        player.pause(); playing = false
+        markUnavailable(track); automaticFailures += 1
+        guard automaticFailures <= 10 else { pause(); self.error = "ВК не отдаёт несколько треков подряд. Попробуй другую подборку."; return }
+        current = track; next(automatic: true)
+    }
+    func play(_ track: Track, in tracks: [Track]? = nil, rememberHistory: Bool = true, retryUnavailable: Bool = false) {
+        guard retryUnavailable || !isUnavailable(track) else { return }
+        statistics.flush()
+        if tracks != nil { automaticFailures = 0; playbackHistory = [] }
         if let tracks {
-            waveGeneration = UUID(); waveTitle = nil; waveTask?.cancel(); startingWave = false
-            queue = register(tracks).map(\.id)
+            waveGeneration = UUID(); waveTitle = nil; waveTask?.cancel(); waveFillTask?.cancel(); loadingWave = false; startingWave = false
+            var seen = Set<UUID>(); queue = register(tracks).map(\.id).filter { seen.insert($0).inserted }
+
         }
         let canonical = register([track])[0]
         if !queue.contains(canonical.id) { queue = [canonical.id] }
+        if tracks != nil { shuffleCycle.reset(queue, current: canonical.id) }
+        let generation = UUID(); playbackGeneration = generation
+        lyricsTask?.cancel(); lyricsAvailableTrackID = nil
         playbackTask?.cancel(); resolvingTrackID = canonical.id
         playbackTask = Task { [self] in
-            defer { if resolvingTrackID == canonical.id { resolvingTrackID = nil } }
+            defer { if playbackGeneration == generation { resolvingTrackID = nil } }
             do {
                 var ready = knownTrack(canonical.id) ?? canonical
-                if localURL(ready) == nil, ready.vkID != nil {
+                let candidate = prepared.removeValue(forKey: canonical.id)
+                let cached = candidate?.1.player.currentItem?.status == .failed ? nil : candidate
+                if let cached {
+                    ready = cached.0
+                    ready.favorite = canonical.favorite; ready.filename = canonical.filename
+                    ready.localAssetPath = canonical.localAssetPath; ready.artworkFilename = canonical.artworkFilename
+                }
+                if cached == nil, localURL(ready) == nil, ready.vkID != nil {
                     guard let vk else { throw VKFailure.login }
                     ready = try await vk.resolved(ready)
                     ready = register([ready])[0]
                 }
                 try Task.checkCancellation()
-                guard let url = localURL(ready) ?? ready.sourceURL else { throw VKFailure.unavailable("Файл трека недоступен") }
-                current = ready; position = 0; duration = ready.duration
-                let item = AVPlayerItem(url: url)
-                self.itemObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
-                    guard item.status == .failed else { return }
+                guard let url = localURL(ready) ?? ready.sourceURL else { throw VKFailure.trackUnavailable }
+                if rememberHistory, let previous = current, previous.id != ready.id { playbackHistory.append(previous.id); if playbackHistory.count > 200 { playbackHistory.removeFirst() } }
+                current = ready; position = 0; duration = ready.duration; progress.buffered = 0
+                sessionSeconds = 0; sessionQualified = false; listeningTick = ProcessInfo.processInfo.systemUptime
+                waveHistory.insert(ready)
+                if let data = try? JSONEncoder().encode(waveHistory) { try? data.write(to: root.appendingPathComponent("discovery-history.json"), options: .atomic) }
+                let item: AVPlayerItem
+                if let warmedItem = cached?.1.makePlaybackItem() {
+                    item = warmedItem
+                } else { item = AVPlayerItem(url: url) }
+                item.preferredForwardBufferDuration = 30
+                self.itemObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+                    let status = item.status
+                    guard status == .failed || status == .readyToPlay else { return }
                     Task { @MainActor in
-                        guard let self, self.player.currentItem === item else { return }
-                        self.pause(); self.error = "Не удалось воспроизвести трек. Попробуй открыть его ещё раз."
+                        guard let self, self.player.currentItem === item, self.playbackGeneration == generation else { return }
+                        if status == .readyToPlay { self.clearUnavailable(ready) }
+                        else { self.playbackFailed(ready, error: item.error ?? VKFailure.trackUnavailable, httpStatus: item.errorLog()?.events.last?.errorStatusCode) }
                     }
                 }
-                player.replaceCurrentItem(with: item); resume()
+                player.replaceCurrentItem(with: item); resume(retryingUnavailable: retryUnavailable); prefetchUpcoming(); fillWave(); prepareLyrics(ready, generation: generation)
+                metadataTask?.cancel()
+                if localURL(ready) != nil, ready.vkID != nil,
+                   ready.metadataCheckedAt.map({ Date().timeIntervalSince($0) > 7 * 86400 }) ?? true, let vk {
+                    let original = ready
+                    metadataTask = Task { [weak self] in
+                        guard let fresh = try? await vk.metadata(original), !Task.isCancelled, let self, self.playbackGeneration == generation else { return }
+                        let saved = self.register([fresh])[0]
+                        if self.current?.id == saved.id { self.current = saved; self.save(); self.prepareLyrics(saved, generation: generation) }
+                    }
+                }
             } catch is CancellationError {} catch {
-                if !Task.isCancelled { self.error = error.localizedDescription }
+                if !Task.isCancelled, playbackGeneration == generation { playbackFailed(canonical, error: error) }
             }
         }
     }
-    func resume() {
-        guard current != nil else { return }
-        do { try AVAudioSession.sharedInstance().setActive(true); player.play(); playing = true; updateNowPlaying() }
+    // Only two upcoming items retain media buffers; changing queues cancels stale work.
+    func prefetchUpcoming() {
+        prefetchTask?.cancel()
+        guard let current, let index = queue.firstIndex(of: current.id) else { prepared.removeAll(); return }
+        let excluded = Set(queue.filter { knownTrack($0).map(isUnavailable) ?? true })
+        let ids = shuffle ? shuffleCycle.upcoming(excluded: excluded) : Array(queue.dropFirst(index + 1).filter { !excluded.contains($0) }.prefix(2))
+        prepared = prepared.filter { ids.contains($0.key) }
+        prefetchTask = Task {
+            for id in ids {
+                guard !Task.isCancelled else { return }
+                guard prepared[id] == nil, var track = knownTrack(id) else { continue }
+                do {
+                    if localURL(track) == nil, track.vkID != nil, let vk { track = try await vk.resolved(track) }
+                    try Task.checkCancellation()
+                    guard let url = localURL(track) ?? track.sourceURL else { continue }
+                    let item = AVPlayerItem(url: url); item.preferredForwardBufferDuration = 20
+                    prepared[id] = (track, BufferedTrack(item: item))
+                } catch { /* Playback retries resolution if speculative preparation fails. */ }
+            }
+        }
+        // Keep recent wave history without retaining an endless listening session.
+        if waveTitle != nil, index > 20 { queue.removeFirst(index - 20) }
+    }
+    func resume(retryingUnavailable: Bool = false) {
+        guard let current else { return }
+        if isUnavailable(current), !retryingUnavailable { play(current, retryUnavailable: true); return }
+        do { try AVAudioSession.sharedInstance().setActive(true); listeningTick = ProcessInfo.processInfo.systemUptime; player.play(); playing = true; updateNowPlaying() }
         catch { self.error = error.localizedDescription }
     }
-    func pause() { player.pause(); playing = false; updateNowPlaying() }
+    func pause() { player.pause(); playing = false; statistics.flush(); updateNowPlaying() }
     func toggle() { playing ? pause() : resume() }
     func seek(_ seconds: Double) { position = seconds; player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600)); updateNowPlaying() }
     func next(automatic: Bool = false) {
-        if !automatic { wavePausedForError = false }
+        if !automatic { wavePausedForError = false; automaticFailures = 0 }
         guard let current, !queue.isEmpty else { return }
-        let index = queue.firstIndex(of: current.id) ?? 0
-        if shuffle, let id = queue.filter({ $0 != current.id }).randomElement(), let track = allTracks.first(where: { $0.id == id }) { play(track); return }
-        if index + 1 < queue.count, let track = allTracks.first(where: { $0.id == queue[index + 1] }) { play(track) }
-        else if repeatAll, let track = allTracks.first(where: { $0.id == queue[0] }) { play(track) }
-        else if waveTitle != nil { advancePending = true; fillWave() }
+        let anchor = resolvingTrackID ?? current.id
+        let excluded = Set(queue.filter { knownTrack($0).map(isUnavailable) ?? true })
+        if shuffle {
+            if let id = shuffleCycle.next(current: anchor, repeating: repeatAll && waveTitle == nil, excluded: excluded), let track = knownTrack(id) { play(track); return }
+        } else {
+            let index = queue.firstIndex(of: anchor) ?? -1
+            if let id = queue.dropFirst(index + 1).first(where: { !excluded.contains($0) }), let track = knownTrack(id) { play(track); return }
+            if repeatAll, waveTitle == nil, let id = queue.first(where: { !excluded.contains($0) }), let track = knownTrack(id) { play(track); return }
+        }
+        if waveTitle != nil { advancePending = true; fillWave() }
         else { pause(); if !automatic { seek(0) } }
     }
     func previous() {
         if position > 3 { seek(0); return }
-        guard let current, let index = queue.firstIndex(of: current.id), index > 0, let track = allTracks.first(where: { $0.id == queue[index - 1] }) else { seek(0); return }
+        if shuffle {
+            while let id = playbackHistory.popLast() {
+                if let track = knownTrack(id), !isUnavailable(track) { play(track, rememberHistory: false); return }
+            }
+            seek(0); return
+        }
+        guard let current, let index = queue.firstIndex(of: current.id), index > 0,
+              let id = queue.prefix(index).last(where: { knownTrack($0).map { !isUnavailable($0) } ?? false }), let track = knownTrack(id) else { seek(0); return }
         play(track)
     }
     func favorite(_ track: Track) {
@@ -300,12 +470,16 @@ func timestamp(_ value: Double) -> String { let seconds = Int(max(0, value.isFin
     @UIApplicationDelegateAdaptor(LineDelegate.self) private var delegate
     @StateObject private var store = MusicStore()
     @StateObject private var vk = VKClient()
-    var body: some Scene { WindowGroup { RootView().environmentObject(store).environmentObject(vk).task {
+    @Environment(\.scenePhase) private var scenePhase
+    var body: some Scene { WindowGroup { RootView().environmentObject(store).environmentObject(vk).environmentObject(vk.overview).task {
         store.connect(vk)
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--verify-vk") { await VKIntegrationChecks.run(vk) }
+        if ProcessInfo.processInfo.arguments.contains("--verify-playback") { await PlaybackIntegrationChecks.run() }
+        if ProcessInfo.processInfo.arguments.contains("--verify-music-features") { await MusicFeatureIntegrationChecks.run(vk) }
+        if ProcessInfo.processInfo.arguments.contains("--verify-search-refresh") { await SearchRefreshIntegrationChecks.run(vk) }
         #endif
-    }.preferredColorScheme(.dark).tint(accent) } }
+    }.onChange(of: scenePhase) { _, phase in if phase != .active { store.statistics.flush() } }.preferredColorScheme(.dark).tint(accent) } }
 }
 
 struct Cover: View {
@@ -319,14 +493,15 @@ struct Cover: View {
 struct RootView: View {
     @EnvironmentObject var store: MusicStore
     @State private var tab = 0
+    @State private var tabRoots = [0, 0, 0]
     @State private var importer = false
     @State private var player = false
     var body: some View {
         VStack(spacing: 0) {
-            Group {
-                if tab == 0 { LibraryView(importer: $importer) }
-                else if tab == 1 { DiscoverView() }
-                else { PlaylistsView() }
+            ZStack {
+                LibraryView(importer: $importer).id(tabRoots[0]).opacity(tab == 0 ? 1 : 0).allowsHitTesting(tab == 0).accessibilityHidden(tab != 0)
+                DiscoverView(active: tab == 1).environment(\.showsFavoriteIndicators, true).id(tabRoots[1]).opacity(tab == 1 ? 1 : 0).allowsHitTesting(tab == 1).accessibilityHidden(tab != 1)
+                PlaylistsView().id(tabRoots[2]).opacity(tab == 2 ? 1 : 0).allowsHitTesting(tab == 2).accessibilityHidden(tab != 2)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             VStack(spacing: 0) {
@@ -352,9 +527,7 @@ struct RootView: View {
                     }.padding(.horizontal, 12).padding(.vertical, 8)
                     .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 18))
                     .overlay(alignment: .bottom) {
-                        GeometryReader { proxy in
-                            Capsule().fill(accent).frame(width: proxy.size.width * min(max(store.position / max(store.duration, 1), 0), 1), height: 2)
-                        }.frame(height: 2).padding(.horizontal, 16)
+                        MiniPlaybackProgress(progress: store.progress).padding(.horizontal, 16)
                     }
                     .padding(.horizontal, 12).padding(.bottom, 8)
                 }
@@ -373,7 +546,7 @@ struct RootView: View {
         .overlay { if store.importing { ProgressView("Добавляем музыку…").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20)) } }
     }
     private func navigationButton(_ title: String, icon: String, selection: Int) -> some View {
-        Button { tab = selection } label: {
+        Button { tabRoots[selection] &+= 1; tab = selection } label: {
             VStack(spacing: 5) {
                 Image(systemName: icon).font(.system(size: 20, weight: .medium))
                 Text(title).font(.system(size: 10, weight: .medium))
@@ -382,8 +555,16 @@ struct RootView: View {
         }.buttonStyle(.plain).accessibilityAddTraits(tab == selection ? .isSelected : [])
     }
 }
+private struct FavoriteIndicatorKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    var showsFavoriteIndicators: Bool {
+        get { self[FavoriteIndicatorKey.self] }
+        set { self[FavoriteIndicatorKey.self] = newValue }
+    }
+}
 struct TrackRow: View {
     @EnvironmentObject var store: MusicStore
+    @Environment(\.showsFavoriteIndicators) private var showsFavoriteIndicators
     let track: Track
     @State private var destination: VKDestination?
     var context: [Track]
@@ -396,12 +577,14 @@ struct TrackRow: View {
     private var favorite: Bool { store.knownTrack(track.id)?.favorite ?? track.favorite }
     var body: some View {
         HStack(spacing: 12) {
-            Button { store.play(track, in: context) } label: {
+            Button { store.play(track, in: context, retryUnavailable: true) } label: {
                 HStack(spacing: 12) { TrackArtwork(track: track, size: 52); VStack(alignment: .leading, spacing: 5) { Text(track.title).font(.subheadline.weight(.semibold)).foregroundStyle(store.current?.id == track.id ? accent : .white).lineLimit(1); Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1) }; Spacer(); Text(timestamp(track.duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }.buttonStyle(.plain).opacity(store.isUnavailable(track) ? 0.5 : 1)
+                .accessibilityHint(store.isUnavailable(track) ? "Недоступен. Нажми, чтобы попробовать снова" : "Воспроизвести")
             if (store.downloading.contains(track.id) || store.hls.active.contains(track.id)) { ProgressView().controlSize(.small).accessibilityLabel("Скачивается") }
             else if store.downloadErrors.contains(track.id) { Image(systemName: "exclamationmark.arrow.circlepath").foregroundStyle(.orange).accessibilityLabel("Ошибка загрузки") }
             else if store.isDownloaded(track) { Image(systemName: "arrow.down.circle.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("На устройстве") }
+            if showsFavoriteIndicators && favorite { Image(systemName: "heart.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(accent).frame(width: 14).accessibilityLabel("В избранном") }
             TrackMenuButton(menu: actionsMenu, dragID: reorder ? track.id : nil, onReorder: onReorder)
                 .frame(width: 36, height: 48).accessibilityLabel("Действия с треком")
 
@@ -448,6 +631,7 @@ struct LibraryView: View {
                     else { LazyVStack(spacing: 16) { ForEach(tracks) { TrackRow(track: $0, context: tracks) } } }
                 }.padding(20)
             }.background(appBackground).navigationTitle("Музыка").toolbar {
+                NavigationLink { ListeningProfileView(statistics: store.statistics) } label: { Image(systemName: "person.crop.circle") }.accessibilityLabel("Профиль и статистика")
                 SearchButton(scope: .local)
                 Button { importer = true } label: { Image(systemName: "plus") }
             }
@@ -508,6 +692,7 @@ struct PlayerView: View {
     @State private var showQueue = false
     @State private var search = false
     @State private var destination: VKDestination?
+    @State private var lyricsTrack: Track?
     var body: some View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
@@ -518,6 +703,7 @@ struct PlayerView: View {
                     Menu {
                         Button { showQueue = true } label: { Label("Очередь", systemImage: "list.bullet") }
                         if let track = store.current {
+                            if store.lyricsAvailableTrackID == track.id { Button { lyricsTrack = track } label: { Label("Текст песни", systemImage: "text.alignleft") } }
                             Button { store.startWave(from: track) } label: { Label("Похожие", systemImage: "sparkles") }
                             if let album = track.album { Button { destination = .album(album) } label: { Label("Альбом", systemImage: "square.stack") } }
                             ForEach(track.artists ?? []) { artist in Button(artist.name) { destination = .artist(artist) } }
@@ -540,7 +726,7 @@ struct PlayerView: View {
                             Image(systemName: track.favorite ? "heart.fill" : "heart").font(.title3).foregroundStyle(track.favorite ? accent : .white).frame(width: 44, height: 44)
                         }.accessibilityLabel("Избранное")
                     }
-                    PlaybackSeekBar(position: store.position, duration: store.duration, seek: store.seek).padding(.top, 16)
+                    PlayerProgressView(progress: store.progress, seek: store.seek).padding(.top, 16)
                     HStack(spacing: 0) {
                         Button { store.shuffle.toggle() } label: { Image(systemName: "shuffle").foregroundStyle(store.shuffle ? accent : .white.opacity(0.4)).frame(width: 44, height: 52) }.accessibilityLabel("Перемешать").accessibilityValue(store.shuffle ? "Включено" : "Выключено")
                         Spacer(minLength: 0)
@@ -555,15 +741,22 @@ struct PlayerView: View {
                         Spacer(minLength: 0)
                         Button { store.repeatAll.toggle() } label: { Image(systemName: "repeat").foregroundStyle(store.repeatAll ? accent : .white.opacity(0.4)).frame(width: 44, height: 52) }.accessibilityLabel("Повтор").accessibilityValue(store.repeatAll ? "Включено" : "Выключено")
                     }.buttonStyle(.plain).padding(.top, 24)
+                    if store.lyricsAvailableTrackID == track.id {
+                        Button { lyricsTrack = track } label: {
+                            Image(systemName: "quote.bubble").font(.system(size: 20, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.65)).frame(width: 44, height: 32)
+                        }.buttonStyle(.plain).frame(maxWidth: .infinity).padding(.top, 12).accessibilityLabel("Текст песни")
+                    }
                 }
                 Spacer(minLength: 24)
             }.padding(.horizontal, 24).padding(.bottom, 20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(appBackground)
         }
+        .sheet(item: $lyricsTrack) { LyricsView(track: $0) }
         .sheet(item: $destination) { VKDestinationSheet(destination: $0) }
         .sheet(isPresented: $search) { SearchSheet() }
         .sheet(isPresented: $showQueue) {
-            NavigationStack { List { ForEach(store.queue, id: \.self) { id in if let track = store.knownTrack(id) { TrackRow(track: track, context: store.queue.compactMap { store.knownTrack($0) }) } } }.navigationTitle(store.waveTitle ?? "Очередь").toolbar { SearchButton(); Button("Готово") { showQueue = false } } }
+            NavigationStack { let tracks = store.queue.compactMap { store.knownTrack($0) }; List { ForEach(tracks) { track in TrackRow(track: track, context: tracks) } }.navigationTitle(store.waveTitle ?? "Очередь").toolbar { SearchButton(); Button("Готово") { showQueue = false } } }
         }
     }
 }

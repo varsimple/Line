@@ -6,7 +6,7 @@
 
 A native iPhone music player built with SwiftUI. Discover music through VK and keep your favorites, playlists and downloaded collection on your device.
 
-**iOS 17.4+ · Swift 5 · SwiftUI · AVFoundation**
+**Version 0.0.2 · iOS 17.4+ · Swift 5 · SwiftUI · AVFoundation**
 
 The app currently has a Russian-language interface. This repository's documentation is in English.
 
@@ -15,11 +15,13 @@ The app currently has a Russian-language interface. This repository's documentat
 - **Local library:** import audio from Files, favorite tracks, and create playlists.
 - **Favorites first:** the Music tab opens Favorites by default. Change track order using the three-dot handle or the Move Up / Move Down menu actions.
 - **Overview:** personal recommendation cards, VK Mix, charts and discovery sections. Open a card to load its track list; the overview does not expand every list in the feed.
-- **Dedicated search:** use the magnifying glass to search VK or your local library on a separate page.
+- **Dedicated search:** VK popularity-ordered track results, separate release/user-playlist categories and independent pagination; local library search remains available.
+- **Genres:** searchable multi-selection with custom names and frequent choices; genre tracks and collections stay in their respective result categories.
 - **Discovery:** start a personal mix or a track-based mix from a song's menu.
 - **Artists and releases:** browse artist tracks and releases separately, with pagination and album metadata lookup.
 - **Offline collection:** liking a track adds it to local Favorites and queues a download. Audio, artwork and metadata are stored locally.
-- **Playback:** mini-player, full player, tap-to-seek, queue, shuffle, repeat, background audio and lock-screen commands.
+- **Playback:** mini/full players with buffer progress, preparation of the next two tracks, shuffle without repeats within a cycle, retryable unavailable media, seeking, background audio and lock-screen commands.
+- **Listening profile:** local listening totals, track/artist/genre rankings, selectable periods and tappable charts. Available VK lyrics can be opened from the player.
 - **Mac companion:** a menu-bar **L** app can rebuild, sign and reinstall Line on a paired iPhone over Wi-Fi every three days.
 
 **VK is a read-only source.** Line does not add likes, tracks or playlists to your VK library. The integration uses unofficial web endpoints, which may change.
@@ -40,6 +42,8 @@ xcodegen generate
 You can also use Line with imported audio without connecting VK. See [Setup](docs/SETUP.md) for signing, Wi-Fi pairing and the optional Mac companion.
 
 ## How it works
+
+Overview and chart metadata are cached per VK account and refreshed without clearing existing results. Context-specific shimmer placeholders cover initial loads. Each bottom tab returns to its root when tapped.
 
 The iOS app talks directly to VK and plays audio through AVPlayer. A read-method allowlist prevents library mutations. WebKit stores the web session; Keychain stores the session credentials. Favorites, playlist order, downloaded-file references and music relationships are persisted in the app's local library.
 
@@ -79,7 +83,7 @@ xcodebuild -project Line.xcodeproj -scheme Line \
 - The queue and playback position are not restored after restarting the app.
 - Exporting audio with rewritten embedded tags is not implemented; Line keeps metadata in its own library.
 - HLS download support is implemented but needs broader device testing. The verified download scenario used a direct audio file.
-- Free development-profile renewal still depends on Xcode and Apple's account services. The companion displays the profile expiration and any update error.
+- Free development-profile renewal still depends on Xcode and Apple's account services. The companion verifies that the profile expiration actually advances and displays any failure. It rebuilds the configured local checkout; it does not fetch changes from GitHub.
 
 ## Project assets and references
 
