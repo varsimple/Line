@@ -44,9 +44,8 @@ extension VKClient {
         case .genre(let query, let offset): return try await genrePage(query, offset: offset)
         }
     }
-    func waveTracks(seed: String? = nil, append: Int = 0, libraryOnly: Bool = false) async throws -> [Track] {
-        var params = ["mix_id": seed == nil ? (libraryOnly ? "my_music" : "common") : "track_mix", "count": "30", "append": String(append)]
-        if let seed { params["entity_id"] = seed }
+    func waveTracks(seed: String? = nil, append: Bool = false, libraryOnly: Bool = false) async throws -> [Track] {
+        let params = VKMixRequest.parameters(seed: seed, continuing: append, libraryOnly: libraryOnly)
         return VKCatalogParser.tracks(try await request("audio.getStreamMixAudios", params))
     }
     func recommendations(seed: String, offset: Int) async throws -> [Track] {

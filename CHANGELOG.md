@@ -2,12 +2,23 @@
 
 ## 0.0.3 — Unreleased
 
+- Allow equalizer preamp from −12 to +12 dB in the UI, saved settings and DSP; show the sign and 0.5 dB adjustments accurately.
+
+- Remove the equalizer’s extra fixed 3 dB attenuation; keep compensation for boosted bands and manual preamp. The Bass and Treble preset now uses 5 dB automatic attenuation instead of 8 dB.
+
+- Add a persistent ten-band equalizer, preamp/headroom handling and fourteen presets, accessible directly from the full player. Process local media and, on iOS 27+, HLS through the native post-mix audio tap.
+- Handle VK CAPTCHA/validation separately: preserve pending hearts, pause affected requests and library writes until manual verification, and resume synchronization/downloads afterward. Pace writes more slowly and back off on flood limits. Individual failed tracks do not prevent other favorite jobs from being attempted.
+
+- Fix wave stalling after two batches: append is a boolean flag; values 2+ caused reproducible VK error 10. Keep retries for transient errors without modal alerts for code 10.
+
+- Remove unreliable genre rankings from the listening profile.
+
 - Retry transient read-only API/rate-limit/server errors with bounded backoff, without blindly replaying add/delete requests.
-- Use the native VK track mix directly for Similar, preserve server ordering and complete batches, and increment mix continuation numbers.
+- Use the native VK track mix directly for Similar, preserve server ordering and complete batches, and use the boolean mix continuation flag correctly.
 - Separate personal-wave history from track-mix sessions; add a My Music mix option.
 - Synchronize new hearts with VK through an account-scoped persistent queue, with coalescing, retry, own-copy tracking and reconciliation after interrupted requests.
 - Replace arbitrary genre playlist concatenation and literal audio keyword fallback with a matching collection selected by available official/play/follower signals. Preserve collection order and pagination; label its source rather than claiming a global genre chart.
-- Add explicit migration of existing favorites and separate local/VK library cleanup, including preview, progress and Stop. No library is cleared automatically.
+- Add explicit migration of existing favorites and VK account library cleanup, including preview, progress and Stop. No library is cleared automatically. The management screen prominently offers deletion from the VK page; local files remain.
 
 
 ## 0.0.2 — 2026-12-08

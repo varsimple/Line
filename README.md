@@ -21,10 +21,11 @@ The app currently has a Russian-language interface. This repository's documentat
 - **Artists and releases:** browse artist tracks and releases separately, with pagination and album metadata lookup.
 - **Offline collection:** liking a track adds it to local Favorites and queues a download. Audio, artwork and metadata are stored locally.
 - **Playback:** mini/full players with buffer progress, preparation of the next two tracks, shuffle without repeats within a cycle, retryable unavailable media, seeking, background audio and lock-screen commands.
-- **Listening profile:** local listening totals, track/artist/genre rankings, selectable periods and tappable charts. Available VK lyrics can be opened from the player.
+- **Equalizer:** persistent ten-band controls, fourteen presets and −12 to +12 dB preamp from the full player; iOS 27+ supports both downloaded and streaming HLS audio through the native audio tap.
+- **Listening profile:** local listening totals, track/artist rankings, selectable periods and tappable charts. Available VK lyrics can be opened from the player.
 - **Mac companion:** a menu-bar **L** app can rebuild, sign and reinstall Line on a paired iPhone over Wi-Fi every three days.
 
-**VK library sync:** new hearts add VK tracks to your VK music; removing a heart removes the linked copy. A persistent account-scoped queue retries failed changes. Music → profile → Music and VK sync provides migration of existing favorites and separate, confirmed cleanup of Line or VK music. The integration uses unofficial web endpoints, which may change.
+**VK library sync:** new hearts add VK tracks to your VK music; removing a heart removes the linked copy. A persistent account-scoped queue retries failed changes. VK CAPTCHA/validation opens a manual verification screen, after which pending work resumes. Music → profile → Music and VK sync provides migration of existing favorites and confirmed cleanup of music on the VK page. The integration uses unofficial web endpoints, which may change.
 
 ## Run on your iPhone
 

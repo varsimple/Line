@@ -20,14 +20,14 @@ Search results and collection pages load additional pages as their pagination fo
 
 ## VK discovery
 
-- Personal VK Mix uses common; an optional My Music mix uses my_music. Subsequent requests increment append. Server ordering is preserved, with separate session history for track mixes and persistent recent history for the personal mix.
+- Personal VK Mix uses common; an optional My Music mix uses my_music. Subsequent requests always use append=1 (a flag, not a page index). Server ordering is preserved, with separate session history for track mixes and persistent recent history for the personal mix.
 - Similar directly starts VK's track_mix with the chosen track's entity_id; no legacy recommendation fallback, random ordering or truncated batches.
 - For a local file without a VK ID, matching requires an unambiguous title/artist match with a close duration.
 - Charts come from the VK chart section rather than a substitute recommendation list.
 - Artist tracks and releases have separate views. Artist tracks combine the catalog with performer-only search, including entries outside the short catalog showcase.
 - Album details are resolved by owner and playlist ID. A placeholder such as `unnamed` can be replaced by the actual album metadata.
 
-New hearts are synchronized with VK using audio.add/audio.delete. Pending desired states and returned own-library IDs are stored per account. Existing favorites are migrated only by an explicit action in the profile. Cleanup previews a snapshot and deletes sequentially; Stop preserves unfinished entries. Local cleanup is independent of VK cleanup. Neither operation resets VK recommendation history.
+New hearts are synchronized with VK using audio.add/audio.delete. Pending desired states and returned own-library IDs are stored per account. Existing favorites are migrated only by an explicit action in the profile. Cleanup previews a snapshot and deletes sequentially; Stop preserves unfinished entries. Downloaded Line files remain; VK recommendation history is not reset.
 
 ## Downloads and metadata
 
@@ -81,3 +81,10 @@ Genre matching depends on collection names and curation. Statistics start with t
 
 
 Search refinements include VK popularity order, distinct release/playlist requests, a searchable multi-genre filter with frequent choices, context-specific skeletons, cached chart results with room for three-digit ranks, and bottom tabs that return to their roots. Detailed listening views add period selection, tappable vertical bars and metadata-based genre rankings. Available lyrics can be opened from the player. Liked tracks in Overview lists show a small heart beside their menu.
+
+
+## Equalizer and VK verification
+
+The full player exposes a ten-band equalizer with fourteen presets, custom gains, −12 to +12 dB preamp and automatic headroom. Settings persist in UserDefaults, affect the current audio tap immediately and attach to each subsequent playback item. The real-time C DSP uses atomic settings, per-item filter memory, smoothed gains and no locks or allocations in its processing callback. iOS 27+ uses a post-mix MTAudioProcessingTap for both files and HLS; older systems support file-based assets only. FairPlay-protected audio cannot be processed by this API.
+
+VK errors 14/17 require manual CAPTCHA/account verification. Original request parameters and challenge data are kept only in memory. The app supports image/text CAPTCHA and the VK-hosted verification page; no automatic CAPTCHA solver is used. Pending favorite jobs remain on disk. A successful verified mutation response can be consumed by its original queue job rather than blindly executing the mutation twice. Requests wait behind verification, and pending downloads and synchronization resume afterward. Library cleanup paused by verification resumes its remaining snapshot unless the user stops it. Write requests are paced at 1.5 seconds, reads at 0.6 seconds; VK flood errors add a cooldown.

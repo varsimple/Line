@@ -150,9 +150,10 @@ struct VKPage: Codable {
 }
 
 enum VKFailure: LocalizedError {
-    case login, format, unavailable(String), noMatch, trackUnavailable
+    case login, format, unavailable(String), noMatch, trackUnavailable, verificationRequired
     var errorDescription: String? {
         switch self {
+        case .verificationRequired: return "ВК просит подтвердить, что ты не робот. Открой проверку ВК, затем загрузки и синхронизация продолжатся."
         case .login: return "Нужно войти в ВК"
         case .format: return "ВК вернул незнакомый формат данных"
         case .unavailable(let message): return message
@@ -396,5 +397,50 @@ enum GenreCollectionPolicy {
             if (a.followerCount ?? 0) != (b.followerCount ?? 0) { return (a.followerCount ?? 0) > (b.followerCount ?? 0) }
             return lhs.offset < rhs.offset
         }.first?.element
+    }
+}
+
+// append is a boolean continuation flag, not a page number. VK returns code 10
+// for values 2+ with the web token used by Line.
+enum VKMixRequest {
+    static func parameters(seed: String?, continuing: Bool, libraryOnly: Bool) -> [String: String] {
+        var result = ["mix_id": seed == nil ? (libraryOnly ? "my_music" : "common") : "track_mix", "count": "30", "append": continuing ? "1" : "0"]
+        if let seed { result["entity_id"] = seed }
+        return result
+    }
+}
+
+struct VKVerification: Identifiable {
+    let id = UUID()
+    var requiresToken = false
+    var sid: String?
+    var image: URL?
+    var redirect: URL?
+    var remixstlid: String?
+    static func trusted(_ url: URL) -> Bool {
+        guard url.scheme == "https", let host = url.host?.lowercased() else { return false }
+        return ["vk.com", "vk.ru", "vk.id"].contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    static func resultToken(_ value: Any, depth: Int = 0) -> String? {
+        guard depth < 5 else { return nil }
+        if let string = value as? String {
+            if let data = string.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data) {
+                return resultToken(json, depth: depth + 1)
+            }
+            return string.count > 10 ? string : nil
+        }
+        guard let object = value as? [String: Any] else { return nil }
+        for key in ["success_token", "successToken", "token", "params", "data", "response"] {
+            if let value = object[key], let token = resultToken(value, depth: depth + 1) { return token }
+        }
+        return nil
+    }
+    init(error: [String: Any]) {
+        requiresToken = (error["error_code"] as? Int == 14) && error["redirect_uri"] != nil
+        sid = error["captcha_sid"].map { String(describing: $0) }
+        remixstlid = error["remixstlid"].map { String(describing: $0) }
+        image = (error["captcha_img"] as? String).flatMap(URL.init(string:)).flatMap { Self.trusted($0) ? $0 : nil }
+        redirect = (error["redirect_uri"] as? String).flatMap(URL.init(string:)).flatMap { Self.trusted($0) ? $0 : nil }
     }
 }

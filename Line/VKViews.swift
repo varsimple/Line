@@ -115,6 +115,7 @@ struct DiscoverView: View {
                             Button("Подключить ВК") { login = true }.buttonStyle(.borderedProminent).foregroundStyle(.black)
                         }.frame(maxWidth: .infinity).padding(.top, 100)
                     } else {
+                        if vk.verification != nil { Button("Пройти проверку ВК") { vk.verificationPresented = true } }
                         HStack(spacing: 12) {
                             Button { store.startWave() } label: {
                                 HStack { Image(systemName: "waveform"); Text("Моя волна"); Spacer(); if store.startingWave { ProgressView().tint(.black) } else { Image(systemName: "play.fill") } }

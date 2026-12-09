@@ -46,23 +46,32 @@ import UniformTypeIdentifiers
     @Published var unavailable: Set<String> = []
     var waveHistory = DiscoveryHistory()
     var waveOffset = 0
-    var waveAppend = 0
+    var waveAppend = false
     var waveLibraryOnly = false
     var similarHistory = DiscoveryHistory()
     let vkLibrary = VKLibrarySync()
     var automaticFailures = 0
     let statistics = ListeningStatistics()
+    let equalizer = EqualizerSettings()
     private var listeningTick = ProcessInfo.processInfo.systemUptime
     private var sessionSeconds = 0.0
     private var sessionQualified = false
     @Published var repeatAll = false
-    @Published var error: String?
+    @Published private var displayedError: String?
+    var error: String? {
+        get { displayedError }
+        set { displayedError = newValue?.contains("(код 10)") == true || newValue == VKFailure.verificationRequired.localizedDescription ? nil : newValue }
+    }
     @Published var importing = false
     @Published var queue: [UUID] = [] { didSet { shuffleCycle.update(queue) } }
     var catalogTracks: [Track] = [] { didSet { catalogIndex = Dictionary(catalogTracks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last }) } }
     var prefetchTask: Task<Void, Never>?
     var prepared: [UUID: (Track, BufferedTrack)] = [:]
     var waveFillTask: Task<Void, Never>?
+    var waveRetryTask: Task<Void, Never>?
+    var waveRetryCount = 0
+    @Published var waveStatus: String?
+    var verificationPlaybackTrackID: UUID?
     @Published var resolvingTrackID: UUID?
     @Published var waveTitle: String?
     @Published var startingWave = false
@@ -228,10 +237,11 @@ import UniformTypeIdentifiers
     }
     func play(_ track: Track, in tracks: [Track]? = nil, rememberHistory: Bool = true, retryUnavailable: Bool = false) {
         guard retryUnavailable || !isUnavailable(track) else { return }
+        verificationPlaybackTrackID = nil
         statistics.flush()
         if tracks != nil { automaticFailures = 0; playbackHistory = [] }
         if let tracks {
-            waveGeneration = UUID(); waveTitle = nil; waveSeed = nil; waveTask?.cancel(); waveFillTask?.cancel(); loadingWave = false; startingWave = false
+            waveGeneration = UUID(); waveRetryTask?.cancel(); waveRetryTask = nil; waveStatus = nil; waveTitle = nil; waveSeed = nil; waveTask?.cancel(); waveFillTask?.cancel(); loadingWave = false; startingWave = false
             var seen = Set<UUID>(); queue = register(tracks).map(\.id).filter { seen.insert($0).inserted }
 
         }
@@ -270,17 +280,11 @@ import UniformTypeIdentifiers
                 if let warmedItem = cached?.1.makePlaybackItem() {
                     item = warmedItem
                 } else { item = AVPlayerItem(url: url) }
+                await equalizer.attach(to: item)
+                guard !Task.isCancelled, playbackGeneration == generation else { return }
                 item.preferredForwardBufferDuration = 30
-                self.itemObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
-                    let status = item.status
-                    guard status == .failed || status == .readyToPlay else { return }
-                    Task { @MainActor in
-                        guard let self, self.player.currentItem === item, self.playbackGeneration == generation else { return }
-                        if status == .readyToPlay { self.clearUnavailable(ready) }
-                        else { self.playbackFailed(ready, error: item.error ?? VKFailure.trackUnavailable, httpStatus: item.errorLog()?.events.last?.errorStatusCode) }
-                    }
-                }
-                player.replaceCurrentItem(with: item); resume(retryingUnavailable: retryUnavailable); prefetchUpcoming(); fillWave(); prepareLyrics(ready, generation: generation)
+                installPlaybackItem(item, track: ready, generation: generation, retryUnavailable: retryUnavailable)
+                prefetchUpcoming(); fillWave(); prepareLyrics(ready, generation: generation)
                 metadataTask?.cancel()
                 if localURL(ready) != nil, ready.vkID != nil,
                    ready.metadataCheckedAt.map({ Date().timeIntervalSince($0) > 7 * 86400 }) ?? true, let vk {
@@ -292,9 +296,35 @@ import UniformTypeIdentifiers
                     }
                 }
             } catch is CancellationError {} catch {
-                if !Task.isCancelled, playbackGeneration == generation { playbackFailed(canonical, error: error) }
+                if !Task.isCancelled, playbackGeneration == generation {
+                    if let failure = error as? VKFailure, case .verificationRequired = failure {
+                        pause(); verificationPlaybackTrackID = canonical.id
+                    } else { playbackFailed(canonical, error: error) }
+                }
             }
         }
+    }
+    private func installPlaybackItem(_ item: AVPlayerItem, track: Track, generation: UUID, retryUnavailable: Bool) {
+        itemObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            let status = item.status
+            guard status == .failed || status == .readyToPlay else { return }
+            Task { @MainActor in
+                guard let self, self.player.currentItem === item, self.playbackGeneration == generation else { return }
+                if status == .readyToPlay { self.clearUnavailable(track) }
+                else if item.audioMix != nil {
+                    // A processing failure must not mark the recording unavailable.
+                    // A fresh item also resets AVFoundation's failed pipeline.
+                    let fallback = AVPlayerItem(asset: item.asset)
+                    fallback.preferredForwardBufferDuration = item.preferredForwardBufferDuration
+                    self.equalizer.recoverPlayback(with: fallback)
+                    self.installPlaybackItem(fallback, track: track, generation: generation, retryUnavailable: retryUnavailable)
+                } else {
+                    self.playbackFailed(track, error: item.error ?? VKFailure.trackUnavailable, httpStatus: item.errorLog()?.events.last?.errorStatusCode)
+                }
+            }
+        }
+        player.replaceCurrentItem(with: item)
+        resume(retryingUnavailable: retryUnavailable)
     }
     // Only two upcoming items retain media buffers; changing queues cancels stale work.
     func prefetchUpcoming() {
@@ -325,11 +355,11 @@ import UniformTypeIdentifiers
         do { try AVAudioSession.sharedInstance().setActive(true); listeningTick = ProcessInfo.processInfo.systemUptime; player.play(); playing = true; updateNowPlaying() }
         catch { self.error = error.localizedDescription }
     }
-    func pause() { player.pause(); playing = false; statistics.flush(); updateNowPlaying() }
+    func pause() { verificationPlaybackTrackID = nil; player.pause(); playing = false; statistics.flush(); updateNowPlaying() }
     func toggle() { playing ? pause() : resume() }
     func seek(_ seconds: Double) { position = seconds; player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600)); updateNowPlaying() }
     func next(automatic: Bool = false) {
-        if !automatic { wavePausedForError = false; automaticFailures = 0 }
+        if !automatic { waveRetryTask?.cancel(); waveRetryTask = nil; waveRetryCount = 0; wavePausedForError = false; automaticFailures = 0 }
         guard let current, !queue.isEmpty else { return }
         let anchor = resolvingTrackID ?? current.id
         let excluded = Set(queue.filter { knownTrack($0).map(isUnavailable) ?? true })
@@ -382,7 +412,7 @@ import UniformTypeIdentifiers
         startNextDownload()
     }
     func startNextDownload() {
-        guard downloads.count + hls.active.count < 2, !pendingDownloads.isEmpty else { return }
+        guard vk?.verification == nil, downloads.count + hls.active.count < 2, !pendingDownloads.isEmpty else { return }
         let id = pendingDownloads.removeFirst()
         guard let track = library.tracks.first(where: { $0.id == id }) else { downloading.remove(id); startNextDownload(); return }
         downloads[track.id] = Task {
@@ -421,7 +451,9 @@ import UniformTypeIdentifiers
             } catch is CancellationError {} catch {
                 guard library.tracks.contains(where: { $0.id == track.id }), !Task.isCancelled else { return }
                 downloadErrors.insert(track.id)
-                self.error = "Не удалось скачать «\(track.title)»: \(error.localizedDescription)"
+                let needsVerification: Bool
+                if let failure = error as? VKFailure, case .verificationRequired = failure { needsVerification = true } else { needsVerification = false }
+                if !needsVerification && !WaveRecoveryPolicy.transient(error) { self.error = "Не удалось скачать «\(track.title)»: \(error.localizedDescription)" }
             }
         }
         startNextDownload()
@@ -481,9 +513,12 @@ func timestamp(_ value: Double) -> String { let seconds = Int(max(0, value.isFin
     var body: some Scene { WindowGroup { RootView().environmentObject(store).environmentObject(vk).environmentObject(vk.overview).task {
         store.connect(vk)
         #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--verify-mix-stream") { await MixStreamChecks.run(vk) }
+        if ProcessInfo.processInfo.arguments.contains("--verify-mix-continuation") { await MixContinuationChecks.run(vk) }
         if ProcessInfo.processInfo.arguments.contains("--verify-favorite-sync") { await FavoriteSyncIntegrationChecks.run(vk) }
         if ProcessInfo.processInfo.arguments.contains("--verify-discovery-v3") { await DiscoveryV3Checks.run(vk) }
         if ProcessInfo.processInfo.arguments.contains("--verify-vk") { await VKIntegrationChecks.run(vk) }
+        if ProcessInfo.processInfo.arguments.contains("--verify-equalizer") { await EqualizerIntegrationChecks.run(store, vk: vk) }
         if ProcessInfo.processInfo.arguments.contains("--verify-playback") { await PlaybackIntegrationChecks.run() }
         if ProcessInfo.processInfo.arguments.contains("--verify-music-features") { await MusicFeatureIntegrationChecks.run(vk) }
         if ProcessInfo.processInfo.arguments.contains("--verify-search-refresh") { await SearchRefreshIntegrationChecks.run(vk) }
@@ -500,6 +535,7 @@ struct Cover: View {
     }
 }
 struct RootView: View {
+    @EnvironmentObject var vk: VKClient
     @EnvironmentObject var store: MusicStore
     @State private var tab = 0
     @State private var tabRoots = [0, 0, 0]
@@ -547,6 +583,7 @@ struct RootView: View {
                 }.padding(.top, 4)
             }.background(appBackground)
         }.background(appBackground)
+        .sheet(isPresented: Binding(get: { vk.verificationPresented && !player }, set: { vk.verificationPresented = $0 })) { VKVerificationView().environmentObject(vk) }
         .sheet(isPresented: $player) { PlayerView() }
         .fileImporter(isPresented: $importer, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
             switch result { case .success(let urls): Task { await store.importFiles(urls) }; case .failure(let error): store.error = error.localizedDescription }
@@ -696,20 +733,24 @@ struct PlaylistView: View {
     }
 }
 struct PlayerView: View {
+    @EnvironmentObject var vk: VKClient
     @EnvironmentObject var store: MusicStore
     @Environment(\.dismiss) var dismiss
     @State private var showQueue = false
     @State private var search = false
     @State private var destination: VKDestination?
     @State private var lyricsTrack: Track?
+    @State private var showEqualizer = false
     var body: some View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
                 HStack {
                     Button { dismiss() } label: { Image(systemName: "chevron.down").frame(width: 48, height: 48) }.accessibilityLabel("Свернуть плеер")
                     Spacer()
+                    Button { showEqualizer = true } label: { Image(systemName: "slider.vertical.3").frame(width: 44, height: 48) }.accessibilityLabel("Эквалайзер")
                     Button { search = true } label: { Image(systemName: "magnifyingglass").frame(width: 44, height: 48) }.accessibilityLabel("Поиск")
                     Menu {
+                        Button { showEqualizer = true } label: { Label("Эквалайзер", systemImage: "slider.vertical.3") }
                         Button { showQueue = true } label: { Label("Очередь", systemImage: "list.bullet") }
                         if let track = store.current {
                             if store.lyricsAvailableTrackID == track.id { Button { lyricsTrack = track } label: { Label("Текст песни", systemImage: "text.alignleft") } }
@@ -736,6 +777,10 @@ struct PlayerView: View {
                         }.accessibilityLabel("Избранное")
                     }
                     PlayerProgressView(progress: store.progress, seek: store.seek).padding(.top, 16)
+                    if let status = store.waveStatus {
+                        Button { store.retryWave() } label: { Label(status, systemImage: "arrow.clockwise").font(.caption).foregroundStyle(.white.opacity(0.65)) }
+                            .buttonStyle(.plain).padding(.top, 8).accessibilityHint("Повторить загрузку волны")
+                    }
                     HStack(spacing: 0) {
                         Button { store.shuffle.toggle() } label: { Image(systemName: "shuffle").foregroundStyle(store.shuffle ? accent : .white.opacity(0.4)).frame(width: 44, height: 52) }.accessibilityLabel("Перемешать").accessibilityValue(store.shuffle ? "Включено" : "Выключено")
                         Spacer(minLength: 0)
@@ -761,6 +806,8 @@ struct PlayerView: View {
             }.padding(.horizontal, 24).padding(.bottom, 20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(appBackground)
         }
+        .sheet(isPresented: Binding(get: { vk.verificationPresented && !showEqualizer && lyricsTrack == nil && destination == nil && !search && !showQueue }, set: { vk.verificationPresented = $0 })) { VKVerificationView().environmentObject(vk) }
+        .sheet(isPresented: $showEqualizer) { EqualizerView(settings: store.equalizer) }
         .sheet(item: $lyricsTrack) { LyricsView(track: $0) }
         .sheet(item: $destination) { VKDestinationSheet(destination: $0) }
         .sheet(isPresented: $search) { SearchSheet() }

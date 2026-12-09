@@ -137,7 +137,7 @@ import AVFoundation
             let genre = try await vk.genrePage("phonk")
             report["genreTracks"] = genre.tracks.count; report["genrePlaylists"] = genre.albums.count; save()
             let first = try await vk.waveTracks()
-            let second = try await vk.waveTracks(append: 1)
+            let second = try await vk.waveTracks(append: true)
             report["waveBatchCount"] = first.count; report["waveNextBatchCount"] = second.count
             report["waveUniqueRecordings"] = Set((first + second).map(\.recordingKey)).count; save()
             if let seed = first.first?.vkID {
@@ -201,7 +201,7 @@ import AVFoundation
         save()
         do {
             let first = try await client.waveTracks()
-            let next = try await client.waveTracks(append: 1)
+            let next = try await client.waveTracks(append: true)
             report["personalBatches"] = [first.count, next.count]; save()
             let libraryMix = try await client.waveTracks(libraryOnly: true)
             report["myMusicMix"] = libraryMix.count
@@ -252,6 +252,119 @@ import AVFoundation
             report["finished"] = true
         } catch { report["error"] = error.localizedDescription }
         if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) { try? data.write(to: file) }
+    }
+}
+#endif
+
+#if DEBUG
+@MainActor enum MixContinuationChecks {
+    static func run(_ client: VKClient) async {
+        let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("mix-continuation-checks.json")
+        var report: [String: Any] = ["finished": false]
+        func save() { if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) { try? data.write(to: file) } }
+        save()
+        for mix in ["common", "my_music"] {
+            var seen = Set<String>()
+            for (step, append) in (["0", "1", "2", "3", nil, "1", "1"] as [String?]).enumerated() {
+                var params = ["mix_id": mix, "count": "30"]
+                if let append { params["append"] = append }
+                let key = mix + "-" + String(step) + "-" + (append ?? "omitted")
+                do {
+                    let tracks = VKCatalogParser.tracks(try await client.request("audio.getStreamMixAudios", params))
+                    let fresh = tracks.filter { seen.insert($0.recordingKey).inserted }
+                    report[key] = ["count": tracks.count, "newRecordings": fresh.count]
+                } catch { report[key] = error.localizedDescription }
+                save()
+            }
+        }
+        report["finished"] = true; save()
+    }
+}
+#endif
+
+#if DEBUG
+@MainActor enum MixStreamChecks {
+    static func run(_ client: VKClient) async {
+        let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("mix-stream-checks.json")
+        var report: [String: Any] = ["finished": false]
+        func save() { if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) { try? data.write(to: file) } }
+        save()
+        var seed: String?
+        for mode in ["common", "my_music", "track_mix"] {
+            var counts: [Int] = [], seen = Set<String>()
+            do {
+                for batch in 0..<12 {
+                    let tracks = try await client.waveTracks(seed: mode == "track_mix" ? seed : nil, append: batch > 0, libraryOnly: mode == "my_music")
+                    if seed == nil { seed = tracks.first?.vkID }
+                    counts.append(tracks.count)
+                    for track in tracks { seen.insert(track.recordingKey) }
+                    report[mode] = ["counts": counts, "uniqueRecordings": seen.count]; save()
+                    guard !tracks.isEmpty else { throw VKFailure.unavailable("Empty stream batch") }
+                }
+            } catch { report[mode + "-error"] = error.localizedDescription; save() }
+        }
+        report["finished"] = true; save()
+    }
+}
+#endif
+
+#if DEBUG
+@MainActor enum EqualizerIntegrationChecks {
+    static func run(_ store: MusicStore, vk: VKClient) async {
+        let root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let destination = root.appendingPathComponent("equalizer-checks.json")
+        var results: [[String: Any]] = []
+        for channels in [1, 2] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("eq-check-\(channels).wav")
+            defer { try? FileManager.default.removeItem(at: url) }
+            do {
+                let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: AVAudioChannelCount(channels))!
+                let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100)!
+                buffer.frameLength = 44100
+                for channel in 0..<channels { buffer.floatChannelData![channel].initialize(repeating: 0.01, count: 44100) }
+                do { let file = try AVAudioFile(forWriting: url, settings: format.settings); try file.write(from: buffer) }
+                for enabled in [false, true] {
+                    let settings = EqualizerSettings(persistSettings: false)
+                    settings.choose(EqualizerPreset.all.first { $0.id == "Бас и высокие" }!)
+                    settings.preamp = 6
+                    settings.enabled = enabled
+                    let item = AVPlayerItem(url: url)
+                    await settings.attach(to: item)
+                    let player = AVPlayer(playerItem: item); player.isMuted = true; player.play()
+                    for _ in 0..<80 {
+                        if item.status == .failed || player.currentTime().seconds > 0.2 { break }
+                        try await Task.sleep(nanoseconds: 50_000_000)
+                    }
+                    results.append(["channels": channels, "enabled": enabled, "hasMix": item.audioMix != nil, "preamp": settings.preamp, "advanced": player.currentTime().seconds > 0.2, "status": item.status.rawValue, "error": item.error.map { ($0 as NSError).code } ?? 0])
+                    settings.enabled = false
+                    results.append(["channels": channels, "disabledRemovesMix": item.audioMix == nil])
+                    player.pause(); player.replaceCurrentItem(with: nil)
+                }
+            } catch { results.append(["error": error.localizedDescription]) }
+        }
+        var samples: [(String, URL)] = []
+        if let track = store.library.tracks.first(where: { store.localURL($0) != nil }), let url = store.localURL(track) { samples.append(("downloaded", url)) }
+        if let track = store.library.tracks.first(where: { $0.vkID != nil }) {
+            do {
+                let resolved = try await vk.resolved(track)
+                if let url = resolved.sourceURL { samples.append(("stream", url)) }
+            } catch { results.append(["sample": "stream", "resolutionError": (error as NSError).code]) }
+        }
+        for (name, url) in samples {
+            for attach in [false, true] {
+                let settings = EqualizerSettings(persistSettings: false); settings.enabled = true
+                let item = AVPlayerItem(url: url)
+                if attach { await settings.attach(to: item) }
+                let player = AVPlayer(playerItem: item); player.isMuted = true; player.play()
+                for _ in 0..<200 {
+                    if item.status == .failed || player.currentTime().seconds > 0.2 { break }
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                results.append(["sample": name, "attached": attach, "advanced": player.currentTime().seconds > 0.2, "status": item.status.rawValue, "error": item.error.map { ($0 as NSError).code } ?? 0])
+                player.pause(); player.replaceCurrentItem(with: nil)
+            }
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: ["finished": true, "results": results], options: [.sortedKeys, .prettyPrinted]) { try? data.write(to: destination, options: .atomic) }
     }
 }
 #endif

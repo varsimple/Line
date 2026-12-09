@@ -96,18 +96,6 @@ struct ListeningProfileView: View {
                         HStack { Text(artist.name).lineLimit(1); Spacer(); Text(listeningTime(artist.seconds)).font(.caption).foregroundStyle(.secondary) }
                     }
                 }
-                Text("Любимые жанры").font(.title3.bold())
-                if summary.genres.isEmpty {
-                    Text("ВК пока не передал жанры прослушанных треков. Они появятся здесь, когда будут доступны в метаданных.").font(.footnote).foregroundStyle(.secondary)
-                } else {
-                    ForEach(Array(summary.genres.prefix(10)), id: \.name) { genre in
-                        VStack(spacing: 7) {
-                            HStack { Text(genre.name).font(.subheadline); Spacer(); Text(listeningTime(genre.seconds)).font(.caption).foregroundStyle(.secondary) }
-                            GeometryReader { proxy in Capsule().fill(accent.opacity(0.7)).frame(width: proxy.size.width * genre.seconds / max(summary.genres.first?.seconds ?? 1, 1)) }.frame(height: 4)
-                        }
-                    }
-                    Text("Только жанры из метаданных ВК; треки без жанра не учитываются в этом разделе.").font(.caption).foregroundStyle(.secondary)
-                }
                 if summary.partialDetails { Text("Для части старых дней сохранилось только общее время. Детальные топы и счётчик за выбранный период доступны с этого обновления.").font(.footnote).foregroundStyle(.secondary) }
                 Text("Статистика хранится только на устройстве. Прослушивание засчитывается после 30 секунд или половины короткого трека; паузы и перемотка не добавляют время.").font(.footnote).foregroundStyle(.secondary)
             }.padding(20)

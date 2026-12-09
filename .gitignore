@@ -49,3 +49,7 @@ unavailable.json
 vk-favorites-*.json
 discovery-v3-checks.json
 favorite-sync-checks.json
+mix-continuation-checks.json
+mix-stream-checks.json
+
+equalizer-checks.json

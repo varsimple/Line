@@ -137,10 +137,29 @@ Overview destinations (including search, chart and collections) show a small fil
 
 ### 0.0.3 synchronization
 
-`swiftc Line/Models.swift Line/VKLibrarySync.swift Tests/VKLibrarySyncChecks.swift -o /tmp/line-sync-checks && /tmp/line-sync-checks` checks rapid unlike during add, returned own IDs, persistence, retry, duplicate prevention, account isolation, non-mutating cleanup preview, sequential deletion and cancellation using a fake service. It never writes to a real VK account.
+`swiftc Line/Models.swift Line/WaveRecoveryPolicy.swift Line/VKLibrarySync.swift Tests/VKLibrarySyncChecks.swift -o /tmp/line-sync-checks && /tmp/line-sync-checks` checks rapid unlike during add, returned own IDs, persistence, retry, duplicate prevention, account isolation, non-mutating cleanup preview, sequential deletion and cancellation using a fake service. It never writes to a real VK account.
 
 Read-only live checks on the paired iPhone confirmed `common`, `my_music` and `track_mix` return tracks. `audio.getPopular` is unavailable with the current account/API (code 3); keyword search for phonk is not a genre popularity chart. A deliberate single-favorite live check confirmed an existing local favorite is present in the own VK library with no pending synchronization job. Unlike is covered by the fake service; no bulk account deletion is part of diagnostics.
 
 `swiftc Line/Models.swift Line/VKCatalogParser.swift Tests/GenreSelectionChecks.swift -o /tmp/line-genre-checks && /tmp/line-genre-checks` checks matching genre names/aliases, real collection-level play/follower metadata, official-source preference, release exclusion and source-label persistence. This is collection selection, not a global genre track ranking.
 
 The read-only 0.0.3 device diagnostic loaded 100 Phonk tracks with a further 100-item page (97 new normalized recordings), 35 Rock tracks, 3 tracks from each personal mix batch and 3 from the native track mix. The own-library snapshot contained 945 records, all owned by the active account. These are observed counts, not fixed API guarantees or proof of a global genre popularity ranking.
+
+
+### Wave continuation regression
+
+A paired-device comparison reproduced VK error 10 for append=2 and append=3 in both common and my_music. append=0, repeated append=1 and omission returned fresh batches. The web-token API takes a boolean continuation flag, not a page number; earlier internal API documentation was incorrect for this authorization.
+
+`swiftc Line/Models.swift Tests/MixRequestChecks.swift -o /tmp/line-mix-request-checks && /tmp/line-mix-request-checks` checks twenty logical batches per mode without ever generating append values above 1 and preserves the seed. `--verify-mix-stream` performs twelve real requests for each of common, my_music and track_mix, reporting counts and unique recording totals without credentials or audio URLs.
+
+`swiftc Line/WaveRecoveryPolicy.swift Tests/WaveRecoveryChecks.swift -o /tmp/line-wave-recovery-checks && /tmp/line-wave-recovery-checks` checks transient classification and the bounded 3/8/20-second refill backoff. Code 10 does not produce a global modal or refill error caption. Other errors retain their normal presentation.
+
+### Equalizer and verification regression
+
+`swiftc Line/Models.swift Tests/VerificationChecks.swift -o /tmp/line-verification-checks && /tmp/line-verification-checks` checks native VK result payloads, nested web messages, legacy image challenges, security redirects, large remixstlid values and trusted origins.
+
+`--verify-equalizer` runs muted playback on the paired device for mono/stereo fixtures, a downloaded library item and a freshly resolved VK stream. The fixture checks use the “Бас и высокие” preset and verify that disabling processing removes the audio mix. Diagnostic settings do not overwrite saved equalizer preferences. Reports contain only status and error codes in `Documents/equalizer-checks.json`; no media URLs or credentials.
+
+The native bridge uses VKCaptchaGetResult and captures success_token redirects. A CAPTCHA from library synchronization no longer blocks unrelated read requests. Processing failures retry a fresh player item without an audio mix before classifying a recording as unavailable. A live interactive CAPTCHA still requires a person to finish the challenge; parser checks do not establish end-to-end acceptance by VK.
+
+On December 9, 2026 the paired iPhone passed all eight playback cases (mono/stereo, processing on/off, downloaded and freshly resolved streaming media with/without processing) and all four mix-removal checks. Verification parsing and playback-failure policy checks passed. Live human completion of a CAPTCHA remains unverified.

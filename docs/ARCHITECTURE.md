@@ -9,7 +9,7 @@
 | `VKClient.swift` | Web login, Keychain credentials, token refresh, request pacing and operation allowlist |
 | `VKLibrarySync.swift` | Account-scoped durable favorite queue, coalescing, retries and cleanup progress |
 | `VKLibraryAPI.swift` | Own-library pagination, reconciliation and mutation response handling |
-| `LibraryManagementView.swift` | Explicit migration, previews and separately confirmed local/VK cleanup |
+| `LibraryManagementView.swift` | Explicit migration, previews and confirmed VK account cleanup |
 | `VKMusicAPI.swift` | Catalog/search/mix/artist/album operations and stream resolution |
 | `VKCatalogParser.swift` | Pure parsing of VK records, blocks, artwork and continuation tokens |
 | `VKViews.swift` | Overview loading, collection pages, destinations and pagination footer |
@@ -23,6 +23,8 @@
 | `ChartView.swift` | Account-scoped chart cache, change detection and ranked chart presentation |
 | `GenrePicker.swift` | Multi-genre selection, custom names and frequently applied choices |
 | `ListeningProfileView.swift` | Listening periods, interactive charts and track/artist/genre rankings |
+| `Equalizer.swift`, `LINEEqualizerDSP.m` | Persistent presets and real-time ten-band audio tap, including iOS 27 HLS post-mix processing |
+| `VKVerificationView.swift` | Manual VK CAPTCHA/validation flow, trusted VK origins and success-token handoff |
 | `LyricsView.swift` | On-demand lyrics presentation |
 | `TrackReordering.swift` | Native menu presentation, separate long-press gesture and row movement |
 | `VKIntegrationChecks.swift` | DEBUG-only live diagnostics; favorite sync check is an explicit single-favorite write check |
@@ -84,7 +86,7 @@ MusicStore owns AVPlayer, the current track and queue. Remote playback resolves 
 
 A like is saved before the transfer starts, so a failed transfer does not lose the favorite. A queue limits concurrent direct/HLS work to two transfers. Direct files are validated as audio before being marked downloaded. HLS delegates persist completed asset locations. Local artwork is fetched separately and can be retried later.
 
-A mix keeps a seed identity, incrementing append counter and generation. Personal playback uses common (or my_music on explicit selection); Similar uses track_mix with entity_id directly. Full batches preserve server order. Track mixes use session history, while the personal mix uses persisted recent recording history. Starting a new mix excludes its seed, not the unrelated previous queue. Transient read errors receive at most two retries with backoff; failed/exhausted refills pause rather than issuing requests every playback tick. Add/delete are reconciled by the durable account-scoped queue instead of blindly retried inside request.
+A mix keeps a seed identity, boolean append continuation flag and generation. Personal playback uses common (or my_music on explicit selection); Similar uses track_mix with entity_id directly. Full batches preserve server order. Track mixes use session history, while the personal mix uses persisted recent recording history. Starting a new mix excludes its seed, not the unrelated previous queue. Transient read errors receive at most two retries with backoff; failed/exhausted refills pause rather than issuing requests every playback tick. Add/delete are reconciled by the durable account-scoped queue instead of blindly retried inside request.
 
 A shuffled bag draws each queued UUID once per cycle; appends do not reinsert consumed tracks. The next two eligible items are prepared ahead. A prepared asset can be reused, but an AVPlayerItem is never transferred to another AVPlayer: AVFoundation may retain its ownership asynchronously after detachment. Progress and loaded-range updates publish through a separate object so periodic ticks do not invalidate track lists.
 

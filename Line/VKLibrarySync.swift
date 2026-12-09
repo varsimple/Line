@@ -32,6 +32,7 @@ struct VKFavoriteState: Codable {
     private var state = VKFavoriteState()
     private var account = ""
     private var worker: Task<Void, Never>?
+    private var cleanupResumeRequested = false
     private var cleanupTask: Task<Void, Never>?
     private var retry: Task<Void, Never>?
     private let directory: URL
@@ -46,7 +47,7 @@ struct VKFavoriteState: Codable {
         guard !client.userID.isEmpty else { message = "Войди в ВК, чтобы синхронизировать сердечки"; return false }
         if account != client.userID {
             worker?.cancel(); retry?.cancel(); cleanupTask?.cancel()
-            worker = nil; working = false; cleaning = false; preview = []; previewLoaded = false
+            worker = nil; working = false; cleanupResumeRequested = false; cleaning = false; preview = []; previewLoaded = false
             account = client.userID
             state = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(VKFavoriteState.self, from: $0) } ?? VKFavoriteState()
             pending = state.jobs.count
@@ -60,7 +61,9 @@ struct VKFavoriteState: Codable {
         persist(); resume(client)
     }
     func resume(_ client: any VKLibraryService) {
-        guard select(client), worker == nil, !cleaning, !state.jobs.isEmpty else { return }
+        guard select(client), worker == nil, !cleaning else { return }
+        if cleanupResumeRequested { cleanupResumeRequested = false; cleanVK(client, continuing: true); return }
+        guard !state.jobs.isEmpty else { return }
         retry?.cancel(); message = nil; working = true
         let owner = account
         worker = Task {
@@ -90,6 +93,14 @@ struct VKFavoriteState: Codable {
                     persist()
                 } catch is CancellationError { return }
                 catch {
+                    if let failure = error as? VKFailure, case .verificationRequired = failure {
+                        message = failure.localizedDescription; return
+                    }
+                    if let failure = error as? VKRequestFailure, [6,9].contains(failure.code) {
+                        message = "ВК ограничил запросы. Любимые треки сохранены, продолжим через минуту."
+                        retry = Task { try? await Task.sleep(nanoseconds: 60_000_000_000); guard !Task.isCancelled else { return }; resume(client) }
+                        return
+                    }
                     message = "Сердечки сохранены в Line. ВК: \(error.localizedDescription). Повторим позже."
                     failed.insert(job.audioID)
                 }
@@ -117,10 +128,11 @@ struct VKFavoriteState: Codable {
             preview = tracks; previewLoaded = true
         } catch { message = error.localizedDescription }
     }
-    func cleanVK(_ client: any VKLibraryService) {
+    func cleanVK(_ client: any VKLibraryService, continuing: Bool = false) {
         guard select(client), !cleaning, worker == nil, !preview.isEmpty else { return }
         let snapshot = preview, owner = account
-        cleaned = 0; cleanupTotal = snapshot.count; cleaning = true; message = nil
+        if !continuing { cleaned = 0; cleanupTotal = snapshot.count }
+        cleanupResumeRequested = false; cleaning = true; message = nil
         cleanupTask = Task {
             defer { if account == owner { cleaning = false } }
             for track in snapshot {
@@ -137,10 +149,12 @@ struct VKFavoriteState: Codable {
                     state.jobs = state.jobs.filter { $0.key != id && !($0.value.liked) }
                     persist()
                 } catch is CancellationError { return }
-                catch { message = "Очистка остановлена: \(error.localizedDescription). Удалено \(cleaned) из \(cleanupTotal)."; return }
+                catch {
+                    if let failure = error as? VKFailure, case .verificationRequired = failure { cleanupResumeRequested = true }
+                    message = "Очистка остановлена: \(error.localizedDescription). Удалено \(cleaned) из \(cleanupTotal)."; return }
             }
             message = "Музыка ВК очищена. История рекомендаций ВК при этом не сбрасывается."
         }
     }
-    func stopCleanup() { cleanupTask?.cancel() }
+    func stopCleanup() { cleanupResumeRequested = false; cleanupTask?.cancel() }
 }

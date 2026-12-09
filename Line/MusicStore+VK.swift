@@ -5,6 +5,17 @@ extension MusicStore {
     func connect(_ client: VKClient) {
         guard vk == nil else { return }
         vk = client
+        client.onVerificationCompleted = { [weak self, weak client] in
+            guard let self, let client else { return }
+            self.vkLibrary.resume(client)
+            if let id = self.verificationPlaybackTrackID, let track = self.knownTrack(id) {
+                self.verificationPlaybackTrackID = nil
+                self.play(track, rememberHistory: false, retryUnavailable: true)
+            }
+            for track in self.library.tracks where self.downloadErrors.contains(track.id) && !self.isDownloaded(track) { self.download(track) }
+            self.startNextDownload()
+            if self.waveTitle != nil { self.retryWave() }
+        }
         vkLibrary.resume(client)
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         for file in ["catalog.getAudio-shape.json", "catalog.getAudioArtist-shape.json", "catalog.getAudioSearch-shape.json", "catalog.getSection-shape.json"] {
@@ -79,7 +90,7 @@ extension MusicStore {
         let generation = waveGeneration
         let candidates = try await vk.waveTracks(seed: waveSeed, append: waveAppend, libraryOnly: waveLibraryOnly)
         guard generation == waveGeneration else { throw CancellationError() }
-        waveAppend += 1
+        waveAppend = true
         func fresh(_ candidates: [Track]) -> [Track] {
             let activeQueue = startingWave ? [] : queue
             var ids = Set(activeQueue.compactMap { knownTrack($0)?.playbackKey })
@@ -94,7 +105,7 @@ extension MusicStore {
     func startWave(from track: Track? = nil, libraryOnly: Bool = false) {
         guard let vk else { error = VKFailure.login.localizedDescription; return }
         let generation = UUID(); waveGeneration = generation
-        waveTask?.cancel(); waveFillTask?.cancel(); prefetchTask?.cancel(); prepared.removeAll()
+        waveTask?.cancel(); waveFillTask?.cancel(); waveRetryTask?.cancel(); waveRetryTask = nil; waveRetryCount = 0; waveStatus = nil; prefetchTask?.cancel(); prepared.removeAll()
         shuffle = false
         loadingWave = false; startingWave = true; wavePausedForError = false; automaticFailures = 0
         waveTask = Task {
@@ -103,7 +114,7 @@ extension MusicStore {
                 let seed: String?
                 if let track { seed = try await vk.match(track).vkID } else { seed = nil }
                 guard waveGeneration == generation, !Task.isCancelled else { return }
-                waveLibraryOnly = libraryOnly; waveSeed = seed; waveOffset = 0; waveAppend = 0; similarHistory = DiscoveryHistory()
+                waveLibraryOnly = libraryOnly; waveSeed = seed; waveOffset = 0; waveAppend = false; similarHistory = DiscoveryHistory()
                 if let track { similarHistory.insert(track) }
                 var tracks: [Track] = []
                 // Bounded attempts: never loop forever if the service repeats a page.
@@ -123,7 +134,7 @@ extension MusicStore {
         }
     }
     func fillWave() {
-        guard vk != nil, waveTitle != nil, !startingWave, !loadingWave, !wavePausedForError else { return }
+        guard vk != nil, waveTitle != nil, !startingWave, !loadingWave, !wavePausedForError, waveRetryTask == nil else { return }
         let index = current.flatMap { queue.firstIndex(of: $0.id) } ?? -1
         let ahead = shuffle ? shuffleCycle.remaining.count : queue.count - index - 1
         guard ahead < 5 || advancePending else { return }
@@ -140,16 +151,45 @@ extension MusicStore {
                 guard !Task.isCancelled, generation == waveGeneration else { return }
                 guard !tracks.isEmpty else {
                     wavePausedForError = true; advancePending = false
-                    if ahead == 0 { pause() }
-                    error = "Новые треки пока закончились. Попробуй другую волну — повторять уже сыгранное не будем."
+                    waveStatus = "ВК пока не предложил новых треков. Нажми, чтобы повторить."
                     return
                 }
+                waveRetryCount = 0; waveStatus = nil
                 queue += register(tracks).map(\.id)
                 prefetchUpcoming()
                 if advancePending { advancePending = false; next(automatic: true) }
             } catch is CancellationError {} catch {
-                if generation == waveGeneration { self.error = error.localizedDescription; advancePending = false; wavePausedForError = true }
+                guard !Task.isCancelled, generation == waveGeneration else { return }
+                if let failure = error as? VKFailure, case .verificationRequired = failure {
+                    wavePausedForError = true; waveStatus = "Пройди проверку ВК для продолжения волны"
+                } else if WaveRecoveryPolicy.transient(error) {
+                    scheduleWaveRetry(generation: generation, silent: (error as? VKRequestFailure).map { !$0.http && $0.code == 10 } ?? false)
+                } else {
+                    self.error = error.localizedDescription; advancePending = false; wavePausedForError = true
+                }
             }
         }
     }
+    func retryWave() {
+        guard waveTitle != nil else { return }
+        waveRetryTask?.cancel(); waveRetryTask = nil
+        waveRetryCount = 0; wavePausedForError = false; waveStatus = nil
+        fillWave()
+    }
+    private func scheduleWaveRetry(generation: UUID, silent: Bool) {
+        guard let delay = WaveRecoveryPolicy.delay(attempt: waveRetryCount) else {
+            wavePausedForError = true
+            waveStatus = silent ? nil : "ВК временно не отдаёт продолжение. Нажми, чтобы повторить."
+            return
+        }
+        waveRetryCount += 1
+        waveStatus = silent ? nil : "ВК временно недоступен. Повторяем загрузку…"
+        waveRetryTask = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: delay) } catch { return }
+            guard let self, !Task.isCancelled, self.waveGeneration == generation else { return }
+            self.waveRetryTask = nil
+            self.fillWave()
+        }
+    }
+
 }
